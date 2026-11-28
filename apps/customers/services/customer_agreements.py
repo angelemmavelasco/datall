@@ -66,8 +66,8 @@ class MarginValidationException(ServiceError):
 
 def parse_month_input(date_str: str | date | None, is_end: bool = False) -> Optional[date]:
     """
-    convierte una fecha o cadena mensual al primer o ultimo dia del mes segun se indique.
-    requiere cadena de fecha y bandera is_end y retorna un objeto date o none si es invalida.
+    parses a date or month string into the first or last day of the month.
+    receives a date string or date object and an end flag, returning a date or none on invalid input.
     """
     if not date_str:
         return None
@@ -99,8 +99,8 @@ def parse_month_input(date_str: str | date | None, is_end: bool = False) -> Opti
 
 def get_periods_count(start_date: date, end_date: Optional[date], freq_val: str) -> int:
     """
-    calcula la cantidad de periodos comprendidos entre la fecha inicial y final segun la periodicidad.
-    requiere fechas de vigencia y clave de frecuencia y retorna un entero mayor o igual a uno.
+    counts evaluation periods between start and end dates for a given frequency.
+    receives start date, optional end date, and frequency key, returning an integer of at least one.
     """
     if not end_date or start_date > end_date:
         return 1
@@ -121,8 +121,8 @@ def get_periods_count(start_date: date, end_date: Optional[date], freq_val: str)
 
 def get_traffic_light_status(margin: Decimal | float | None) -> dict:
     """
-    asigna una etiqueta y color cualitativo de rentabilidad para visualizacion comercial.
-    requiere el margen numerico o none y retorna un diccionario con etiqueta y clase de estilo.
+    maps a numeric margin value to a profitability label and css color class.
+    receives a margin value or none and returns a dictionary with label and color_class.
     """
     if margin is None:
         return {'label': 'Sin datos', 'color_class': 'text-secondary'}
@@ -163,8 +163,8 @@ class CustomerAgreementsService(UsersService):
     @property
     def can_edit_agreement(self) -> bool:
         """
-        evalua si el usuario puede modificar el estado operativo y documento de un convenio existente.
-        requiere usuario autenticado y retorna verdadero si tiene acceso total o rol configurado en reference.
+        checks whether the user can update execution status and attached files on an agreement.
+        uses the authenticated user and reference role mapping, returning a boolean.
         """
         if self.has_full_access:
             return True
@@ -176,8 +176,8 @@ class CustomerAgreementsService(UsersService):
     @property
     def can_view_commercial_benefits(self) -> bool:
         """
-        determina si el usuario tiene acceso al modulo de beneficios comerciales.
-        consulta el submodulo asignado por usuario o grupo y retorna un booleano de autorizacion.
+        checks whether the user can access the commercial benefits module.
+        inspects submodule user and group permissions and returns an authorization boolean.
         """
         if getattr(self.user, 'is_superuser', False) or getattr(self.user, 'is_staff', False):
             return True
@@ -197,8 +197,8 @@ class CustomerAgreementsService(UsersService):
     @property
     def can_edit_commercial_benefits(self) -> bool:
         """
-        evalua si el usuario puede agregar o editar beneficios comerciales segun mapeo de roles en reference.
-        requiere grupos del usuario activos y retorna verdadero para superusuario, staff o rol autorizado.
+        checks whether the user can create or edit commercial benefits via dynamic reference roles.
+        evaluates superuser, staff, and active user groups, returning an authorization boolean.
         """
         if getattr(self.user, 'is_superuser', False) or getattr(self.user, 'is_staff', False):
             return True
@@ -224,8 +224,8 @@ class CustomerAgreementsService(UsersService):
 
     def read_benefits(self, *, include_inactive: bool = False) -> QuerySet:
         """
-        obtiene el catalogo de beneficios comerciales ordenado alfabeticamente para usuarios con acceso al modulo.
-        requiere permiso de visualizacion y retorna el queryset filtrado o lanza permissionserror.
+        retrieves the commercial benefits catalog ordered by active status and name.
+        receives include_inactive flag, returns a queryset, and raises permissionserror if unauthorized.
         """
         if not self.can_view_commercial_benefits:
             raise PermissionsError("No tienes permiso para visualizar el catálogo de beneficios comerciales.")
@@ -236,8 +236,8 @@ class CustomerAgreementsService(UsersService):
 
     def read_benefit(self, pk: int | str) -> CommercialBenefit:
         """
-        recupera un beneficio comercial especifico verificando acceso al modulo.
-        requiere el identificador del beneficio y retorna la instancia o lanza commercialbenefitnotfound o permissionserror.
+        retrieves a single commercial benefit after verifying module access.
+        receives benefit primary key, returns the instance, and raises permissionserror or commercialbenefitnotfound.
         """
         if not self.can_view_commercial_benefits and not self.can_edit_commercial_benefits:
             raise PermissionsError("No tienes permiso para consultar este beneficio comercial.")
@@ -256,8 +256,9 @@ class CustomerAgreementsService(UsersService):
         is_active: bool = True,
     ) -> CommercialBenefit:
         """
-        crea un nuevo beneficio comercial validando permisos de edicion, tipo, nombre y monto o porcentaje.
-        requiere tipo, nombre y valor numerico y retorna la instancia guardada o lanza permissionserror o serviceerror.
+        creates and validates a commercial benefit checking edit permissions and numeric ranges.
+        receives benefit type, name, cost or percentage, and active flag, returning the saved instance.
+        raises permissionserror or serviceerror when permissions or field validations fail.
         """
         if not self.can_edit_commercial_benefits:
             raise PermissionsError("No tienes permiso para agregar o editar beneficios comerciales.")
@@ -299,8 +300,9 @@ class CustomerAgreementsService(UsersService):
         is_active: Optional[bool] = None,
     ) -> CommercialBenefit:
         """
-        actualiza los datos de un beneficio comercial existente verificando permisos de edicion.
-        requiere id, tipo, nombre y monto o porcentaje valido y devuelve la instancia actualizada o lanza serviceerror.
+        updates an existing commercial benefit after verifying edit permissions and valid values.
+        receives benefit id, type, name, cost or percentage, and optional active flag, returning the updated instance.
+        raises permissionserror, commercialbenefitnotfound, or serviceerror on invalid input.
         """
         if not self.can_edit_commercial_benefits:
             raise PermissionsError("No tienes permiso para agregar o editar beneficios comerciales.")
@@ -334,8 +336,8 @@ class CustomerAgreementsService(UsersService):
     @transaction.atomic
     def toggle_commercial_benefit_status(self, *, pk: int | str) -> CommercialBenefit:
         """
-        alterna el estado activo o inactivo de un beneficio comercial existente.
-        requiere el identificador del beneficio y permiso de edicion y retorna la instancia actualizada.
+        toggles the active status of an existing commercial benefit.
+        receives the benefit primary key, returns the updated instance, and raises permissionserror or commercialbenefitnotfound.
         """
         if not self.can_edit_commercial_benefits:
             raise PermissionsError("No tienes permiso para agregar o editar beneficios comerciales.")
@@ -346,8 +348,8 @@ class CustomerAgreementsService(UsersService):
 
     def get_allowed_agreements(self) -> QuerySet:
         """
-        filtra los convenios cuyo cliente corresponde a rutas autorizadas para el usuario actual.
-        no requiere parametros adicionales y devuelve un queryset de convenios visibles.
+        filters commercial agreements belonging to routes authorized for the current user.
+        takes no extra arguments and returns a queryset of visible agreements.
         """
         if self.has_full_access:
             return self.agreement_model.objects.all()
@@ -358,8 +360,8 @@ class CustomerAgreementsService(UsersService):
 
     def read_agreements(self) -> QuerySet:
         """
-        retorna el queryset de convenios visibles con relaciones precargadas para evitar consultas repetidas.
-        usa los permisos del usuario activo y devuelve los convenios ordenados del mas reciente al mas antiguo.
+        returns visible agreements with related records prefetched and active status annotated.
+        uses the current user permissions and returns a queryset ordered from newest to oldest.
         """
         today = timezone.localdate()
         base_qs = self.get_allowed_agreements().select_related(
@@ -390,8 +392,8 @@ class CustomerAgreementsService(UsersService):
 
     def read_agreement(self, pk: int | str) -> CustomerAgreement:
         """
-        recupera un convenio comercial verificando permisos de lectura para el usuario.
-        requiere el identificador del convenio y retorna la instancia o lanza permissionserror o notfound.
+        retrieves a single commercial agreement verifying read permissions for the user.
+        receives agreement primary key, returns the instance, and raises permissionserror or customeragreementnotfound.
         """
         agreement = self.read_agreements().filter(pk=pk).first()
         if agreement:
@@ -404,8 +406,8 @@ class CustomerAgreementsService(UsersService):
 
     def read_agreement_details(self, pk: int | str) -> dict[str, Any]:
         """
-        reune los datos detallados, margenes de clase y periodos evaluados de un convenio.
-        requiere el identificador del convenio y retorna el contexto o lanza permissionserror o notfound.
+        gathers agreement details, customer class margins, and evaluation periods for display.
+        receives agreement primary key, returns a context dictionary, and raises permissionserror or customeragreementnotfound.
         """
         agreement = self.read_agreement(pk)
         customer = agreement.customer
@@ -451,8 +453,8 @@ class CustomerAgreementsService(UsersService):
         sub_period_metrics: list[dict[str, Decimal]],
     ) -> dict[str, Decimal]:
         """
-        calcula el impacto en margen neto amortizando el costo fijo del beneficio entre los periodos del convenio.
-        requiere costo total, conteos de periodos, totales historicos y metricas por subperiodo y devuelve margen simulado y amortizacion.
+        calculates net margin impact by amortizing fixed benefit cost across agreement periods.
+        receives benefit cost, period counts, historical totals, and subperiod metrics, returning simulated margins and cme.
         """
         cme = benefit_cost / Decimal(str(total_agreement_periods)) if total_agreement_periods > 0 else benefit_cost
         past_cost = cme * Decimal(str(hist_periods_count))
@@ -501,8 +503,8 @@ class CustomerAgreementsService(UsersService):
         sub_period_metrics: list[dict[str, Decimal]],
     ) -> dict[str, Decimal]:
         """
-        calcula el impacto en margen aplicando el descuento porcentual al promedio mensual de venta evaluada.
-        requiere porcentaje, meses historicos y de vigencia, periodos, ventas totales y con descuento y retorna margenes y montos estimados.
+        calculates net margin impact by applying a percentage discount to average monthly discountable sales.
+        receives discount percentage, duration counts, sales totals, and subperiod metrics, returning simulated margins and estimates.
         """
         pct_ratio = discount_pct / Decimal('100.0')
         months_dec = Decimal(str(hist_months if hist_months > 0 else 1))
@@ -571,8 +573,9 @@ class CustomerAgreementsService(UsersService):
         discount_application_mode: str = '',
     ) -> tuple[bool, Decimal, Decimal, bool, dict[str, Any]]:
         """
-        evalua la viabilidad financiera del convenio comparando margen historico y costo del beneficio contra margenes minimos.
-        requiere cliente, beneficio, vigencia, frecuencia y alcance de clases y retorna validez, margenes, volatilidad y desglose o lanza error.
+        evaluates financial viability of an agreement against historical sales and minimum class margins.
+        receives customer, benefit, dates, frequency, and class scopes, returning validity, margins, volatility, and breakdown.
+        raises serviceerror on invalid date ranges or commercialbenefitnotfound if the benefit does not exist.
         """
         agr_start_val = agreement_start or agreement_start_date
         agr_end_val = agreement_end or agreement_end_date
@@ -1012,8 +1015,8 @@ class CustomerAgreementsService(UsersService):
 
     def get_assigned_advisor_name(self, route: Route | None, target_date: date | None = None) -> str:
         """
-        obtiene el nombre del asesor comercial asignado a una ruta en una fecha determinada.
-        requiere la ruta y fecha opcional y retorna el nombre formateado o cadena vacia.
+        retrieves the full name of the sales advisor assigned to a route on a target date.
+        receives a route instance or none and an optional date, returning a formatted name or empty string.
         """
         if not route:
             return ""
@@ -1047,8 +1050,8 @@ class CustomerAgreementsService(UsersService):
 
     def generate_random_doc_id(self) -> str:
         """
-        genera un folio alfanumerico unico de cinco caracteres en mayusculas para un convenio.
-        no requiere argumentos y devuelve una cadena unica garantizada en base de datos.
+        generates a unique five-character uppercase alphanumeric folio for an agreement.
+        takes no arguments and returns a string verified not to exist in the database.
         """
         while True:
             candidate = ''.join(random.choices(string.ascii_uppercase + string.digits, k=5))
@@ -1062,8 +1065,9 @@ class CustomerAgreementsService(UsersService):
         **kwargs,
     ) -> dict[str, Any]:
         """
-        genera la vista previa del contrato comercial de siete clausulas y la matriz de consumos proyectados.
-        requiere cliente, beneficio, vigencia, cuotas y alcance del descuento y retorna el diccionario de contexto o lanza serviceerror.
+        builds the seven-clause contract preview and projected consumption matrix for an agreement.
+        receives customer, benefit, dates, targets, and discount scope, returning the preview context dictionary.
+        raises serviceerror or commercialbenefitnotfound when customer, benefit, or dates are invalid.
         """
         data = dict(form_data or {})
         data.update(kwargs)
@@ -1547,8 +1551,9 @@ class CustomerAgreementsService(UsersService):
         **kwargs,
     ) -> CustomerAgreement:
         """
-        registra un convenio comercial, sus metas por clase, clases con descuento y periodos de evaluacion.
-        requiere cliente autorizado, beneficio, vigencia y cuotas y retorna el convenio creado o lanza serviceerror.
+        creates a commercial agreement along with class targets, discount classes, and evaluation periods.
+        receives customer, benefit, dates, targets, and discount settings, returning the saved agreement instance.
+        raises permissionserror, commercialbenefitnotfound, or serviceerror on unauthorized or invalid data.
         """
         user = user or self.user
         payload = dict(data or {})
@@ -1812,8 +1817,9 @@ class CustomerAgreementsService(UsersService):
         related_doc: Any = None,
     ) -> CustomerAgreement:
         """
-        actualiza el estado de firma, entrega del beneficio y archivo adjunto de un convenio.
-        requiere el id del convenio y permiso de edicion y retorna el convenio o lanza permissionserror.
+        updates the signed flag, benefit delivery flag, and attached document of an agreement.
+        receives agreement id and optional execution fields, returning the updated agreement instance.
+        raises permissionserror or customeragreementnotfound if unauthorized or missing.
         """
         if not self.can_edit_agreement:
             raise PermissionsError("No tienes permiso para modificar el convenio ni su documentación.")
@@ -1839,8 +1845,9 @@ class CustomerAgreementsService(UsersService):
 
     def update_agreement_document(self, *, pk: int | str, file_obj: Any = None, related_doc: Any = None) -> CustomerAgreement:
         """
-        reemplaza unicamente el archivo escaneado asociado a un convenio comercial.
-        requiere el id del convenio y el archivo nuevo y retorna la instancia o lanza validationerror o permissionserror.
+        replaces only the scanned document attached to an existing commercial agreement.
+        receives agreement id and file object, returning the updated agreement instance.
+        raises validationerror if no file is provided or permissionserror if unauthorized.
         """
         doc = file_obj if file_obj is not None else related_doc
         if not doc:
@@ -1851,8 +1858,8 @@ class CustomerAgreementsService(UsersService):
     @transaction.atomic
     def evaluate_pending_periods(self, agreement_id: int | str | None = None, pk: int | str | None = None) -> tuple[int, int]:
         """
-        evalua periodos pendientes o recientes con ventas reales y recalcula costo de beneficio porcentual, utilidad y margen.
-        requiere opcionalmente el id del convenio y retorna una tupla con total de periodos y convenios actualizados.
+        evaluates pending or recent periods against actual sales and updates percentage discount cost and margin.
+        receives an optional agreement id and returns a tuple with updated periods count and agreements count.
         """
         target_agreement_id = agreement_id or pk
         today = timezone.localdate()
@@ -2028,6 +2035,10 @@ class CustomerAgreementsStats:
         self.service = service or agreements_service
 
     def stats(self, qs: Optional[QuerySet] = None) -> dict[str, Any]:
+        """
+        computes aggregate agreement metrics excluding informative tracking periods from target and sales totals.
+        receives an optional agreements queryset and returns counts, committed target, and overall compliance.
+        """
         base_qs = qs if qs is not None else (self.service.read_agreements() if self.service else CustomerAgreement.objects.none())
 
         today = timezone.localdate()
@@ -2049,7 +2060,10 @@ class CustomerAgreementsStats:
         total_target = agg['total_target'] or Decimal('0.00')
         total_penalties = agg['total_penalties'] or Decimal('0.00')
 
-        period_agg = AgreementEvaluationPeriod.objects.filter(agreement__in=base_qs).aggregate(
+        period_agg = AgreementEvaluationPeriod.objects.filter(
+            agreement_id__in=base_qs.values('pk'),
+            is_informative=False,
+        ).aggregate(
             total_expected=Sum('expected_global_target'),
             total_achieved=Sum('achieved_global_sales'),
         )

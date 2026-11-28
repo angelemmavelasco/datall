@@ -2375,3 +2375,66 @@ class CommercialBenefitAndDiscountAgreementsTests(TestCase):
         closing = agr_growth.evaluation_periods.order_by('period_number').last()
         self.assertEqual(closing.expected_global_target, Decimal('21000.00'))
         self.assertEqual(closing.amortized_benefit_cost, Decimal('1000.00'))
+
+    def test_stats_excludes_informative_periods_from_at_end_agreements(self):
+        benefit = self.admin_service.create_commercial_benefit(
+            benefit_type=CommercialBenefitTypeChoices.PHYSICAL_ITEM,
+            name='Equipo Stats',
+            cost=Decimal('3000.00'),
+        )
+        agr_at_end = self.admin_service.create_customer_agreement(
+            customer_id=self.customer.id,
+            benefit_id=benefit.id,
+            evaluation_mode=EvaluationModeChoices.AT_END,
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 3, 31),
+            global_target_amount=Decimal('100000.00'),
+            target_frequency=PeriodicityChoices.MONTHLY,
+        )
+        self.assertEqual(agr_at_end.evaluation_periods.count(), 4)
+        self.assertEqual(agr_at_end.evaluation_periods.filter(is_informative=True).count(), 3)
+        self.assertEqual(agr_at_end.evaluation_periods.filter(is_informative=False).count(), 1)
+
+        self.admin_service.evaluate_pending_periods(pk=agr_at_end.pk)
+        stats_service = CustomerAgreementsStats(agreements_service=self.admin_service)
+        kpis_at_end = stats_service.stats(qs=CustomerAgreement.objects.filter(pk=agr_at_end.pk))
+        self.assertEqual(kpis_at_end['total_expected_target'], Decimal('300000.00'))
+        self.assertEqual(kpis_at_end['total_achieved_sales'], Decimal('40000.00'))
+
+        client = Client()
+        client.force_login(self.admin)
+        list_resp = client.get(reverse('customers:customer_agreement_list_view'))
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertContains(list_resp, '$ 300,000.00')
+        self.assertNotContains(list_resp, '$ 600,000.00')
+
+        agr_periodic = self.admin_service.create_customer_agreement(
+            customer_id=self.customer.id,
+            benefit_id=benefit.id,
+            evaluation_mode=EvaluationModeChoices.PERIODIC,
+            start_date=date(2026, 4, 1),
+            end_date=date(2026, 6, 30),
+            global_target_amount=Decimal('100000.00'),
+            target_frequency=PeriodicityChoices.MONTHLY,
+        )
+        agr_periodic.evaluation_periods.update(achieved_global_sales=Decimal('100000.00'))
+        agr_at_end.evaluation_periods.update(achieved_global_sales=Decimal('0.00'))
+
+        kpis_mixed = stats_service.stats(
+            qs=CustomerAgreement.objects.filter(pk__in=[agr_at_end.pk, agr_periodic.pk])
+        )
+        self.assertEqual(kpis_mixed['total_expected_target'], Decimal('600000.00'))
+        self.assertEqual(kpis_mixed['total_achieved_sales'], Decimal('300000.00'))
+        self.assertEqual(kpis_mixed['overall_compliance_pct'], Decimal('50.00'))
+
+        agr_single_end = self.admin_service.create_customer_agreement(
+            customer_id=self.customer.id,
+            benefit_id=benefit.id,
+            evaluation_mode=EvaluationModeChoices.AT_END,
+            start_date=date(2026, 7, 1),
+            end_date=date(2026, 9, 30),
+            global_target_amount=Decimal('150000.00'),
+            target_frequency=PeriodicityChoices.AT_END,
+        )
+        kpis_single = stats_service.stats(qs=CustomerAgreement.objects.filter(pk=agr_single_end.pk))
+        self.assertEqual(kpis_single['total_expected_target'], Decimal('150000.00'))
