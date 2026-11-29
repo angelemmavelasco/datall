@@ -168,7 +168,12 @@ Convenio comercial: {{ agreement.doc_id }}
 
         <span class="text-title">Documento adjunto</span>
         <div>
-            {% if agreement.related_doc %}
+            {% if doc_upload_pending %}
+                <span class="inline-flex items-center gap-1.5 text-amber-500">
+                    {% include 'layouts/loading_animation_icon.html' %}
+                    <span>Subiendo documento en segundo plano...</span>
+                </span>
+            {% elif agreement.related_doc %}
                 <a href="{{ agreement.related_doc.url }}" target="_blank" class="underline hover:text-hover transition-colors">
                     Descargar archivo
                 </a>

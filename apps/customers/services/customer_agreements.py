@@ -1,12 +1,15 @@
 import calendar
+import os
 import random
 import string
+import uuid
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import ClassVar, Optional, Any
 from dateutil.relativedelta import relativedelta
 
+from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import transaction, IntegrityError
@@ -24,8 +27,9 @@ from django.db.models import (
     Prefetch,
 )
 from django.utils import timezone
+from django_q.tasks import async_task
 
-from apps.core.models import PeriodicityChoices, Reference, Submodule
+from apps.core.models import GeneratedReport, PeriodicityChoices, Reference, Submodule
 from apps.core.services.users import UsersService
 from apps.customers.models import (
     Customer,
@@ -1854,6 +1858,105 @@ class CustomerAgreementsService(UsersService):
             raise ValidationError("No se proporcionó ningún archivo para actualizar.")
 
         return self.update_agreement_execution(pk=pk, file_obj=doc)
+
+    def queue_agreement_document_upload(
+        self,
+        *,
+        agreement: Optional[CustomerAgreement] = None,
+        pk: int | str | None = None,
+        file_obj: Any = None,
+    ) -> GeneratedReport:
+        """
+        stages an uploaded agreement file on shared disk and enqueues background storage persistence.
+        receives an agreement or its id and a file object, returning the pending tracking report.
+        raises permissionserror, validationerror, or serviceerror if unauthorized, empty, or queueing fails.
+        """
+        if not self.can_edit_agreement:
+            raise PermissionsError("No tienes permiso para adjuntar documentos a este convenio.")
+
+        target_agreement = agreement if agreement is not None else self.read_agreement(pk)
+        if not file_obj:
+            raise ValidationError("No se proporcionó ningún archivo para subir.")
+
+        temp_dir = os.path.join(settings.MEDIA_ROOT, 'temp_agreement_docs')
+        os.makedirs(temp_dir, exist_ok=True)
+
+        orig_filename = os.path.basename(getattr(file_obj, 'name', '') or '') or f"convenio_{target_agreement.doc_id}.pdf"
+        ext = os.path.splitext(orig_filename)[1].lower() or '.pdf'
+        temp_filename = f"{uuid.uuid4().hex}{ext}"
+        temp_file_path = os.path.join(temp_dir, temp_filename)
+
+        total_bytes = 0
+        try:
+            if hasattr(file_obj, 'seek'):
+                try:
+                    file_obj.seek(0)
+                except Exception:
+                    pass
+            with open(temp_file_path, 'wb+') as dest:
+                if hasattr(file_obj, 'chunks'):
+                    for chunk in file_obj.chunks():
+                        dest.write(chunk)
+                        total_bytes += len(chunk)
+                else:
+                    raw = file_obj.read()
+                    if isinstance(raw, str):
+                        raw = raw.encode('utf-8')
+                    dest.write(raw)
+                    total_bytes += len(raw)
+        except Exception as exc:
+            if os.path.exists(temp_file_path):
+                try:
+                    os.remove(temp_file_path)
+                except Exception:
+                    pass
+            raise ServiceError(f"Error al almacenar temporalmente el documento: {str(exc)}")
+
+        if total_bytes <= 0:
+            if os.path.exists(temp_file_path):
+                try:
+                    os.remove(temp_file_path)
+                except Exception:
+                    pass
+            raise ValidationError("El archivo proporcionado se encuentra vacío.")
+
+        report = GeneratedReport.objects.create(
+            user=self.user,
+            title=f"Documento de convenio: {target_agreement.doc_id}",
+            module_name="customer_agreements",
+            file=None,
+            file_size=total_bytes,
+            status=GeneratedReport.Status.PENDING,
+            filters={
+                'agreement_id': target_agreement.pk,
+                'doc_id': target_agreement.doc_id,
+                'filename': orig_filename,
+                'temp_file_path': temp_file_path,
+            },
+        )
+
+        try:
+            async_task(
+                'apps.customers.tasks.upload_agreement_document_task',
+                target_agreement.pk,
+                temp_file_path,
+                orig_filename,
+                report.id,
+            )
+        except Exception as exc:
+            if os.path.exists(temp_file_path):
+                try:
+                    os.remove(temp_file_path)
+                except Exception:
+                    pass
+            report.status = GeneratedReport.Status.FAILED
+            report.error_message = f"No se pudo encolar la subida del documento: {str(exc)}"
+            report.completed_at = timezone.now()
+            report.is_seen = False
+            report.save()
+            raise ServiceError(f"No se pudo encolar la subida del documento: {str(exc)}")
+
+        return report
 
     @transaction.atomic
     def evaluate_pending_periods(self, agreement_id: int | str | None = None, pk: int | str | None = None) -> tuple[int, int]:

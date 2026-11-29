@@ -29,10 +29,12 @@
             </div>
         </div>
 
-        {% if rep.status == 'completed' and rep.module_name == 'uploads' and rep.error_message %}
+        {% if rep.status == 'completed' and rep.error_message %}
+            {% if rep.module_name == 'uploads' or rep.module_name == 'customer_agreements' %}
             <p class="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1 leading-snug">
                 {{ rep.error_message }}
             </p>
+            {% endif %}
         {% endif %}
 
         {% if rep.status == 'failed' and rep.error_message %}
@@ -56,12 +58,14 @@
                 </span>
                 <span class="text-[10px] text-emerald-500 font-medium inline-flex items-center gap-1">
                     <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check-circle"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                    <span>Importado</span>
+                    <span>{% if rep.module_name == 'customer_agreements' %}Guardado{% else %}Importado{% endif %}</span>
                 </span>
             {% elif rep.status == 'pending' %}
                 <span class="text-[10px] text-muted italic">
                     {% if rep.module_name == 'uploads' %}
                         Procesando importación...
+                    {% elif rep.module_name == 'customer_agreements' %}
+                        Subiendo documento...
                     {% else %}
                         Generando archivo...
                     {% endif %}
