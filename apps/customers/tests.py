@@ -620,12 +620,14 @@ class CustomerAgreementViewsTests(TestCase):
         self.assertContains(resp_manager, 'name="benefit_already_provided"')
 
     def test_agreement_update_document_view_post_permissions(self):
+        from unittest.mock import patch
+        from apps.core.models import GeneratedReport
+        from apps.customers.tasks import upload_agreement_document_task
         from apps.sales.models import UserRouteAccess
         from django.core.files.uploadedfile import SimpleUploadedFile
 
         post_url = reverse('customers:customer_agreement_update_document_view', kwargs={'pk': self.agreement.pk})
 
-        
         seller_user = User.objects.create_user(username='unauth_post_user')
         UserRouteAccess.objects.create(user=seller_user, route=self.route, can_view=True)
         self.client.force_login(seller_user)
@@ -636,7 +638,6 @@ class CustomerAgreementViewsTests(TestCase):
         self.assertFalse(self.agreement.signed)
         self.assertFalse(self.agreement.benefit_already_provided)
 
-        
         cedis_group, _ = Group.objects.get_or_create(name='gerente_cedis')
         Reference.objects.get_or_create(
             key='can_edit_customer_agreement',
@@ -648,16 +649,31 @@ class CustomerAgreementViewsTests(TestCase):
         self.client.force_login(manager_user)
 
         fake_pdf = SimpleUploadedFile("convenio_firmado.pdf", b"%PDF-1.4 test", content_type="application/pdf")
-        r_auth = self.client.post(post_url, {
-            'signed': 'on',
-            'benefit_already_provided': 'on',
-            'related_doc': fake_pdf,
-        })
+        with patch('apps.customers.services.customer_agreements.async_task') as mock_async:
+            r_auth = self.client.post(post_url, {
+                'signed': 'on',
+                'benefit_already_provided': 'on',
+                'related_doc': fake_pdf,
+            })
         self.assertEqual(r_auth.status_code, 302)
         self.agreement.refresh_from_db()
         self.assertTrue(self.agreement.signed)
         self.assertTrue(self.agreement.benefit_already_provided)
+        self.assertFalse(bool(self.agreement.related_doc))
+        mock_async.assert_called_once()
+        task_name, agr_id, temp_path, orig_name, report_id = mock_async.call_args[0]
+        self.assertEqual(task_name, 'apps.customers.tasks.upload_agreement_document_task')
+        self.assertEqual(agr_id, self.agreement.pk)
+
+        detail_pending = self.client.get(reverse('customers:customer_agreement_detail_view', kwargs={'pk': self.agreement.pk}))
+        self.assertContains(detail_pending, 'Subiendo documento en segundo plano...')
+
+        ok = upload_agreement_document_task(agr_id, temp_path, orig_name, report_id)
+        self.assertTrue(ok)
+        self.agreement.refresh_from_db()
         self.assertTrue(bool(self.agreement.related_doc))
+        report = GeneratedReport.objects.get(pk=report_id)
+        self.assertEqual(report.status, GeneratedReport.Status.COMPLETED)
 
     def test_at_end_periodicity_creates_single_period(self):
         from apps.customers.services.customer_agreements import get_periods_count
@@ -2438,3 +2454,115 @@ class CommercialBenefitAndDiscountAgreementsTests(TestCase):
         )
         kpis_single = stats_service.stats(qs=CustomerAgreement.objects.filter(pk=agr_single_end.pk))
         self.assertEqual(kpis_single['total_expected_target'], Decimal('150000.00'))
+
+    def test_background_agreement_document_upload_on_create_and_failure_edges(self):
+        import os
+        from unittest.mock import patch
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.core.models import GeneratedReport
+        from apps.customers.tasks import upload_agreement_document_task
+
+        benefit = self.admin_service.create_commercial_benefit(
+            benefit_type=CommercialBenefitTypeChoices.PHYSICAL_ITEM,
+            name='Equipo Async Doc',
+            cost=Decimal('2500.00'),
+        )
+        client = Client()
+        client.force_login(self.admin)
+
+        pdf_file = SimpleUploadedFile("contrato_cliente.pdf", b"%PDF-1.4 async agreement", content_type="application/pdf")
+        with patch('apps.customers.services.customer_agreements.async_task') as mock_async:
+            resp = client.post(
+                reverse('customers:customer_agreement_create_view'),
+                {
+                    'customer': self.customer.id,
+                    'benefit': benefit.id,
+                    'agreement_type': AgreementTypeChoices.SHORT_TERM,
+                    'evaluation_mode': EvaluationModeChoices.PERIODIC,
+                    'start_date': '2026-03',
+                    'end_date': '2026-04',
+                    'global_target_amount': '15000.00',
+                    'target_frequency': PeriodicityChoices.MONTHLY,
+                    'related_doc': pdf_file,
+                },
+            )
+        self.assertEqual(resp.status_code, 302)
+        created = CustomerAgreement.objects.order_by('-id').first()
+        self.assertFalse(bool(created.related_doc))
+        mock_async.assert_called_once()
+        task_name, agr_id, temp_path, orig_name, report_id = mock_async.call_args[0]
+        self.assertEqual(task_name, 'apps.customers.tasks.upload_agreement_document_task')
+        self.assertEqual(agr_id, created.pk)
+        self.assertTrue(os.path.exists(temp_path))
+
+        report = GeneratedReport.objects.get(pk=report_id)
+        self.assertEqual(report.status, GeneratedReport.Status.PENDING)
+        self.assertEqual(report.module_name, 'customer_agreements')
+
+        detail_pending = client.get(reverse('customers:customer_agreement_detail_view', kwargs={'pk': created.pk}))
+        self.assertContains(detail_pending, 'Subiendo documento en segundo plano...')
+
+        self.assertTrue(upload_agreement_document_task(agr_id, temp_path, orig_name, report_id))
+        self.assertFalse(os.path.exists(temp_path))
+        created.refresh_from_db()
+        self.assertTrue(bool(created.related_doc))
+        report.refresh_from_db()
+        self.assertEqual(report.status, GeneratedReport.Status.COMPLETED)
+        self.assertFalse(report.is_seen)
+
+        detail_ready = client.get(reverse('customers:customer_agreement_detail_view', kwargs={'pk': created.pk}))
+        self.assertNotContains(detail_ready, 'Subiendo documento en segundo plano...')
+        self.assertContains(detail_ready, 'Descargar archivo')
+
+        pdf_fail_q = SimpleUploadedFile("fallo_cola.pdf", b"%PDF-1.4 queue down", content_type="application/pdf")
+        with patch('apps.customers.services.customer_agreements.async_task', side_effect=RuntimeError('redis down')):
+            resp_q_fail = client.post(
+                reverse('customers:customer_agreement_create_view'),
+                {
+                    'customer': self.customer.id,
+                    'benefit': benefit.id,
+                    'agreement_type': AgreementTypeChoices.SHORT_TERM,
+                    'evaluation_mode': EvaluationModeChoices.PERIODIC,
+                    'start_date': '2026-05',
+                    'end_date': '2026-06',
+                    'global_target_amount': '15000.00',
+                    'target_frequency': PeriodicityChoices.MONTHLY,
+                    'related_doc': pdf_fail_q,
+                },
+            )
+        self.assertEqual(resp_q_fail.status_code, 302)
+        agr_q_fail = CustomerAgreement.objects.order_by('-id').first()
+        self.assertNotEqual(agr_q_fail.pk, created.pk)
+        failed_rep = GeneratedReport.objects.filter(filters__agreement_id=agr_q_fail.pk).first()
+        self.assertIsNotNone(failed_rep)
+        self.assertEqual(failed_rep.status, GeneratedReport.Status.FAILED)
+        self.assertFalse(os.path.exists(failed_rep.filters['temp_file_path']))
+
+        missing_rep = GeneratedReport.objects.create(
+            user=self.admin,
+            title='Missing Agr Test',
+            module_name='customer_agreements',
+            status=GeneratedReport.Status.PENDING,
+        )
+        self.assertFalse(upload_agreement_document_task(999999, '/tmp/nonexistent_doc_999.pdf', 'x.pdf', missing_rep.id))
+        missing_rep.refresh_from_db()
+        self.assertEqual(missing_rep.status, GeneratedReport.Status.FAILED)
+
+        missing_file_rep = GeneratedReport.objects.create(
+            user=self.admin,
+            title='Missing File Test',
+            module_name='customer_agreements',
+            status=GeneratedReport.Status.PENDING,
+        )
+        self.assertFalse(upload_agreement_document_task(created.pk, '/tmp/does_not_exist_doc.pdf', 'x.pdf', missing_file_rep.id))
+        missing_file_rep.refresh_from_db()
+        self.assertEqual(missing_file_rep.status, GeneratedReport.Status.FAILED)
+
+        empty_file = SimpleUploadedFile("vacio.pdf", b"", content_type="application/pdf")
+        with self.assertRaises(ValidationError):
+            self.admin_service.queue_agreement_document_upload(agreement=created, file_obj=empty_file)
+
+        outsider_service = CustomerAgreementsService(user=self.outsider_user)
+        valid_file = SimpleUploadedFile("no_perm.pdf", b"%PDF-1.4 data", content_type="application/pdf")
+        with self.assertRaises(PermissionsError):
+            outsider_service.queue_agreement_document_upload(agreement=created, file_obj=valid_file)

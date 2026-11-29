@@ -14,7 +14,7 @@ import json
 from decimal import Decimal
 from django.db.models import Q
 from dateutil.relativedelta import relativedelta
-from apps.core.models import PeriodicityChoices
+from apps.core.models import GeneratedReport, PeriodicityChoices
 from apps.products.models import ProductClass
 from .models import (
     Customer,
@@ -827,6 +827,11 @@ def customer_agreement_detail_view(request, pk: int):
         available_actions = 'customers/customer_agreements/partials/agreement_detail__actions.html'
 
     advisor_name = service.get_assigned_advisor_name(agreement.route, target_date=agreement.start_date)
+    doc_upload_pending = GeneratedReport.objects.filter(
+        module_name='customer_agreements',
+        status=GeneratedReport.Status.PENDING,
+        filters__agreement_id=agreement.pk,
+    ).exists()
 
     context = {
         'agreement': agreement,
@@ -835,6 +840,7 @@ def customer_agreement_detail_view(request, pk: int):
         'class_targets': class_targets,
         'discount_classes': discount_classes,
         'doc_form': doc_form,
+        'doc_upload_pending': doc_upload_pending,
         'is_seller': is_seller,
         'can_edit': service.can_edit_agreement,
         'available_actions': available_actions,
@@ -911,6 +917,7 @@ def customer_agreement_create_view(request):
                         'required_target': req_target,
                     })
 
+                uploaded_doc = request.FILES.get('related_doc')
                 agreement = service.create_customer_agreement(
                     customer_id=form.cleaned_data['customer'].pk,
                     benefit_id=form.cleaned_data['benefit'].pk,
@@ -926,12 +933,25 @@ def customer_agreement_create_view(request):
                     growth_value=form.cleaned_data.get('growth_value') or Decimal('0.00'),
                     growth_frequency=form.cleaned_data.get('growth_frequency'),
                     penalty_amount=form.cleaned_data.get('penalty_amount') or Decimal('0.00'),
-                    related_doc=request.FILES.get('related_doc'),
+                    related_doc=None,
                     doc_id=form.cleaned_data.get('doc_id') or None,
                     participating_classes_data=participating_classes_data,
                     margin_warning_accepted=form.cleaned_data.get('margin_warning_accepted', False),
                 )
-                messages.success(request, f"Convenio {agreement.doc_id} creado exitosamente con {agreement.evaluation_periods.count()} periodos generados.")
+                if uploaded_doc:
+                    try:
+                        service.queue_agreement_document_upload(agreement=agreement, file_obj=uploaded_doc)
+                        messages.success(
+                            request,
+                            f"Convenio {agreement.doc_id} creado exitosamente con {agreement.evaluation_periods.count()} periodos generados. El documento adjunto se está subiendo en segundo plano y se notificará en 'Mis Archivos'."
+                        )
+                    except Exception as upload_err:
+                        messages.warning(
+                            request,
+                            f"Convenio {agreement.doc_id} creado exitosamente, pero no se pudo subir el documento adjunto: {str(upload_err)}"
+                        )
+                else:
+                    messages.success(request, f"Convenio {agreement.doc_id} creado exitosamente con {agreement.evaluation_periods.count()} periodos generados.")
                 return redirect('customers:customer_agreement_detail_view', pk=agreement.pk)
 
             except MarginValidationException as e:
@@ -1284,13 +1304,27 @@ def customer_agreement_update_document_view(request, pk: int):
     form = CustomerAgreementDocumentForm(request.POST, request.FILES, instance=agreement)
     if form.is_valid():
         try:
-            service.update_agreement_execution(
+            uploaded_doc = request.FILES.get('related_doc')
+            updated_agreement = service.update_agreement_execution(
                 pk=pk,
                 signed=form.cleaned_data.get('signed'),
                 benefit_already_provided=form.cleaned_data.get('benefit_already_provided'),
-                file_obj=request.FILES.get('related_doc'),
+                file_obj=None,
             )
-            messages.success(request, "Convenio actualizado correctamente.")
+            if uploaded_doc:
+                try:
+                    service.queue_agreement_document_upload(agreement=updated_agreement, file_obj=uploaded_doc)
+                    messages.success(
+                        request,
+                        "Convenio actualizado correctamente. El documento adjunto se está subiendo en segundo plano y se notificará en 'Mis Archivos'."
+                    )
+                except Exception as upload_err:
+                    messages.warning(
+                        request,
+                        f"Estatus actualizado correctamente, pero no se pudo subir el documento adjunto: {str(upload_err)}"
+                    )
+            else:
+                messages.success(request, "Convenio actualizado correctamente.")
         except PermissionsError as pe:
             messages.error(request, str(pe))
         except Exception as e:
