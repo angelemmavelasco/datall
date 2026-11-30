@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
@@ -915,6 +916,62 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         parsed = list(csv.reader(io.StringIO(empty_csv.getvalue().decode('utf-8-sig'))))
         self.assertEqual(len(parsed), 1)
         self.assertEqual(parsed[0], empty_headers)
+
+    def test_json_export_aggregates_seller_and_empty(self):
+        """
+        receives no parameters and validates json export records against database sums and seller visibility rules.
+        returns none after asserting valid json parsing, active route assignment values, and empty queryset output.
+        raises assertionerror if exported json totals or column keys diverge from expected values.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        base_tx_qs = tx_service.read_transactions_by_allowed_customers()
+        filter_set = YearlySaleBreakdownFilter(
+            data={'dimension': 'customer_productclass_product', 'route': [self.route_a.id]},
+            queryset=base_tx_qs,
+        )
+        self.assertTrue(filter_set.is_valid(), filter_set.errors)
+        service = YearlySaleBreakdownService(
+            queryset=filter_set.qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data=filter_set.form.cleaned_data,
+        )
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+
+        json_buffer = exporter.export_yearly_sale_breakdown_json(is_seller=False)
+        records = json.loads(json_buffer.getvalue().decode('utf-8'))
+        self.assertTrue(len(records) > 0)
+        db_2024 = SaleTransaction.objects.filter(
+            customer=self.customer_1,
+            sale_date__year=2024,
+        ).aggregate(net=Sum('net_amount'))
+        self.assertAlmostEqual(
+            sum(r['Venta Neta 2024'] for r in records),
+            float(db_2024['net']),
+            places=2,
+        )
+        for rec in records:
+            self.assertEqual(rec['ID Cliente'], self.customer_1.id)
+            self.assertEqual(rec['ID Ruta Asignada'], self.route_a.id)
+            self.assertIn('Margen % 2024', rec)
+
+        seller_buffer = exporter.export_yearly_sale_breakdown_json(is_seller=True)
+        seller_records = json.loads(seller_buffer.getvalue().decode('utf-8'))
+        for rec in seller_records:
+            self.assertIn('Margen 2024', rec)
+            self.assertNotIn('Margen % 2024', rec)
+
+        empty_service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        empty_exporter = YearlySaleBreakdownExports(breakdown_service=empty_service)
+        empty_records = json.loads(
+            empty_exporter.export_yearly_sale_breakdown_json(is_seller=False).getvalue().decode('utf-8')
+        )
+        self.assertEqual(empty_records, [])
 
 
 class CustomerKpisAgreementsTestCase(TestCase):

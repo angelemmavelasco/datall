@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 from dataclasses import dataclass, field
 from typing import Any
 from collections import defaultdict
@@ -1109,6 +1110,19 @@ class YearlySaleBreakdownExports:
 
         text_wrapper.flush()
         text_wrapper.detach()
+        buffer.seek(0)
+        return buffer
+
+    def export_yearly_sale_breakdown_json(self, is_seller: bool = False) -> io.BytesIO:
+        """
+        receives a boolean indicating whether seller margin labels replace numeric margin percentages.
+        returns a rewound bytesio buffer containing utf-8 json record objects for the active breakdown.
+        raises databaseerror or typeerror if queryset evaluation or json serialization fails.
+        """
+        headers, rows, _ = self._build_export_dataset(is_seller=is_seller)
+        records = [dict(zip(headers, row)) for row in rows]
+        payload = json.dumps(records, ensure_ascii=False).encode('utf-8')
+        buffer = io.BytesIO(payload)
         buffer.seek(0)
         return buffer
 
