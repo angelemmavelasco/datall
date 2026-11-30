@@ -247,7 +247,6 @@ class YearlySaleBreakdownService:
             else:
                 growth = 0.0
 
-            #precomputed qualitative evaluation for margins
             if margin >= 43:
                 margin_label = 'Excelente'
                 margin_class = 'text-emerald-600'
@@ -264,7 +263,6 @@ class YearlySaleBreakdownService:
                 margin_label = 'Muy malo'
                 margin_class = 'text-red-500'
 
-            #precomputed classes for growth badges
             if growth > 0:
                 growth_badge_class = 'border border-emerald-500 text-emerald-500 bg-emerald-500/10'
             elif growth < 0:
@@ -289,7 +287,11 @@ class YearlySaleBreakdownService:
         return result
 
     def get_level_1_queryset(self) -> QuerySet:
-        """returns queryset of distinct level 1 ids ordered by overall total net sales"""
+        """
+        receives no parameters and aggregates net sales for level 1 entities in the configured dimension.
+        returns a django queryset of distinct level 1 identifiers ordered by total net sales descending.
+        raises fielderror or databaseerror if the dimension field lookup or database aggregation fails.
+        """
         l1_id = self.l1_id_field
 
         return (
@@ -301,7 +303,9 @@ class YearlySaleBreakdownService:
 
     def get_level_1_items(self, top_l1_ids: list[Any]) -> list[dict[str, Any]]:
         """
-        fetches and returns level 1 items with their annual totals for the initial page load
+        receives a list of level 1 entity identifiers for the current page.
+        returns a list of dictionaries with entity metadata and flattened annual sales totals.
+        raises databaseerror or keyerror if entity lookup or dimension configuration fails.
         """
         if not top_l1_ids:
             return []
@@ -339,7 +343,6 @@ class YearlySaleBreakdownService:
                 totals_map[k1_id][y]['net'] += net
                 totals_map[k1_id][y]['profit'] += profit
 
-        # preserve pagination order from top_l1_ids
         result = []
         is_route = 'route' in l1_id and l1_model == Route
         is_customer = 'customer' in l1_id and l1_model == Customer
@@ -371,7 +374,9 @@ class YearlySaleBreakdownService:
 
     def get_level_children(self, target_level: int, parent_filters: dict[str, Any]) -> list[dict[str, Any]]:
         """
-        fetches and returns child items for a given level and parent filter criteria
+        receives a target hierarchy level integer and a parent filters dictionary.
+        returns a list of child node dictionaries with annual totals and an optional aggregated other row.
+        raises keyerror or databaseerror if the target level configuration or transaction query fails.
         """
         depth = self.dimension_config['depth']
         if target_level > depth:
@@ -380,7 +385,6 @@ class YearlySaleBreakdownService:
         target_id_field = self.dimension_config[f'l{target_level}_id']
         target_model = self.dimension_config[f'l{target_level}_model']
 
-        # build filter criteria for transactions from parent identifiers
         tx_filters = {}
         for lvl in range(1, target_level):
             parent_val = parent_filters.get(f'l{lvl}_id')
@@ -399,7 +403,6 @@ class YearlySaleBreakdownService:
             .order_by()
         )
 
-        # aggregate into totals per child
         child_totals: dict[Any, dict[int, dict[str, float]]] = defaultdict(self._init_annual_totals)
         child_net_sum: dict[Any, float] = defaultdict(float)
 
@@ -416,10 +419,8 @@ class YearlySaleBreakdownService:
                 child_totals[c_id][y]['profit'] += profit
                 child_net_sum[c_id] += net
 
-        # sort children by sales descending
         sorted_children = sorted(child_net_sum.items(), key=lambda x: x[1], reverse=True)
 
-        # limit by level
         if target_level == 2:
             limit = 100 if depth >= 3 else 50
         elif target_level == 3:
@@ -485,7 +486,6 @@ class YearlySaleBreakdownService:
 
             result.append(item_data)
 
-        # add aggregated 'otros' row if threshold was exceeded
         if other_pairs:
             other_totals = self._init_annual_totals()
             for o_id, _ in other_pairs:
@@ -924,9 +924,9 @@ class YearlySaleBreakdownExports:
 
     def export_yearly_sale_breakdown_csv(self, is_seller: bool = False) -> io.BytesIO:
         """
-        exports the full yearly sale breakdown dataset to a csv buffer with utf-8-sig encoding.
-        respects active filters, user permissions for seller margin, and includes assigned route
-        and route business unit for customer entities.
+        receives a boolean indicating whether seller margin labels replace numeric margin percentages.
+        returns a rewound bytesio buffer containing the utf-8-sig csv export for the active breakdown.
+        raises databaseerror or unicodeencodeerror if queryset evaluation or csv encoding fails.
         """
         config = self.breakdown_service.dimension_config
         depth = config['depth']
@@ -966,7 +966,6 @@ class YearlySaleBreakdownExports:
                     if val is not None:
                         level_ids[i].add(val)
 
-        # batch fetch entity names for each hierarchy level
         names_map: dict[int, dict[Any, str]] = {}
         customer_assignment_map: dict[str, dict[str, str]] = {}
 
@@ -975,7 +974,6 @@ class YearlySaleBreakdownExports:
             ids = level_ids[i]
             if ids:
                 names_map[i] = dict(model.objects.filter(id__in=ids).values_list('id', 'name'))
-                # if the entity is customer, also fetch active route assignment and route business unit
                 if model == Customer:
                     today = timezone.localdate()
                     active_assignments = (
@@ -997,7 +995,6 @@ class YearlySaleBreakdownExports:
             else:
                 names_map[i] = {}
 
-        # build dynamic csv headers
         headers: list[str] = []
         for i in range(1, depth + 1):
             model = config[f'l{i}_model']
@@ -1024,11 +1021,10 @@ class YearlySaleBreakdownExports:
                 headers.append(f'Margen % {y}')
                 headers.append(f'Clasificación Margen {y}')
 
-        # sort combinations by total net sales descending
         sorted_combos = sorted(combos.items(), key=lambda x: combo_total_net[x[0]], reverse=True)
 
         buffer = io.BytesIO()
-        buffer.write(b'\xef\xbb\xbf')  # utf-8 bom for seamless excel compatibility
+        buffer.write(b'\xef\xbb\xbf')
         text_wrapper = io.TextIOWrapper(buffer, encoding='utf-8', newline='')
         writer = csv.writer(text_wrapper)
         writer.writerow(headers)
