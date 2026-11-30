@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 from collections import defaultdict
+import pyarrow as pa
+import pyarrow.parquet as pq
 from django.db.models import Max, Min, QuerySet, Sum, Q
 from django.utils import timezone
 
@@ -1123,6 +1125,25 @@ class YearlySaleBreakdownExports:
         records = [dict(zip(headers, row)) for row in rows]
         payload = json.dumps(records, ensure_ascii=False).encode('utf-8')
         buffer = io.BytesIO(payload)
+        buffer.seek(0)
+        return buffer
+
+    def export_yearly_sale_breakdown_parquet(self, is_seller: bool = False) -> io.BytesIO:
+        """
+        receives a boolean indicating whether seller margin labels replace numeric margin percentages.
+        returns a rewound bytesio buffer containing a snappy compressed apache parquet columnar table.
+        raises databaseerror, valueerror, or arrowinvalid if querying or parquet serialization fails.
+        """
+        headers, rows, column_types = self._build_export_dataset(is_seller=is_seller)
+        arrays = []
+        for col_idx, col_type in enumerate(column_types):
+            col_values = [row[col_idx] for row in rows]
+            arrow_type = pa.float64() if col_type == 'float' else pa.string()
+            arrays.append(pa.array(col_values, type=arrow_type))
+
+        table = pa.Table.from_arrays(arrays, names=headers)
+        buffer = io.BytesIO()
+        pq.write_table(table, buffer, compression='snappy')
         buffer.seek(0)
         return buffer
 

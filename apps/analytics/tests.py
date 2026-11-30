@@ -5,6 +5,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 import openpyxl
+import pyarrow as pa
+import pyarrow.parquet as pq
 from django.contrib.auth import get_user_model
 from django.db.models import Q, Sum
 from django.template.loader import render_to_string
@@ -972,6 +974,65 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
             empty_exporter.export_yearly_sale_breakdown_json(is_seller=False).getvalue().decode('utf-8')
         )
         self.assertEqual(empty_records, [])
+
+    def test_parquet_export_schema_aggregates_seller_and_empty(self):
+        """
+        receives no parameters and validates apache parquet export schema, columnar projection, and aggregates.
+        returns none after asserting arrow column types, database sum parity, seller mode, and empty tables.
+        raises assertionerror if parquet bytes fail parsing or exported sums diverge from database values.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        base_tx_qs = tx_service.read_transactions_by_allowed_customers()
+        filter_set = YearlySaleBreakdownFilter(
+            data={'dimension': 'customer_productclass_product', 'route': [self.route_a.id]},
+            queryset=base_tx_qs,
+        )
+        self.assertTrue(filter_set.is_valid(), filter_set.errors)
+        service = YearlySaleBreakdownService(
+            queryset=filter_set.qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data=filter_set.form.cleaned_data,
+        )
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+
+        parquet_buffer = exporter.export_yearly_sale_breakdown_parquet(is_seller=False)
+        table = pq.read_table(parquet_buffer)
+        self.assertTrue(table.num_rows > 0)
+        self.assertEqual(table.schema.field('ID Cliente').type, pa.string())
+        self.assertEqual(table.schema.field('Venta Neta 2024').type, pa.float64())
+        self.assertEqual(table.schema.field('Margen % 2024').type, pa.float64())
+
+        parquet_buffer.seek(0)
+        projected = pq.read_table(parquet_buffer, columns=['ID Cliente', 'ID Ruta Asignada', 'Venta Neta 2024'])
+        db_2024 = SaleTransaction.objects.filter(
+            customer=self.customer_1,
+            sale_date__year=2024,
+        ).aggregate(net=Sum('net_amount'))
+        self.assertAlmostEqual(
+            sum(projected['Venta Neta 2024'].to_pylist()),
+            float(db_2024['net']),
+            places=2,
+        )
+        self.assertTrue(all(cid == self.customer_1.id for cid in projected['ID Cliente'].to_pylist()))
+        self.assertTrue(all(rid == self.route_a.id for rid in projected['ID Ruta Asignada'].to_pylist()))
+
+        seller_buffer = exporter.export_yearly_sale_breakdown_parquet(is_seller=True)
+        seller_table = pq.read_table(seller_buffer)
+        self.assertIn('Margen 2024', seller_table.column_names)
+        self.assertNotIn('Margen % 2024', seller_table.column_names)
+        self.assertEqual(seller_table.schema.field('Margen 2024').type, pa.string())
+
+        empty_service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        empty_exporter = YearlySaleBreakdownExports(breakdown_service=empty_service)
+        empty_table = pq.read_table(empty_exporter.export_yearly_sale_breakdown_parquet(is_seller=False))
+        self.assertEqual(empty_table.num_rows, 0)
+        self.assertIn('ID Cliente', empty_table.column_names)
 
 
 class CustomerKpisAgreementsTestCase(TestCase):
