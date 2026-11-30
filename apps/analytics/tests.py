@@ -11,6 +11,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from django.contrib.auth import get_user_model
 from django.core.files.storage import FileSystemStorage
+from django.core.management import call_command
 from django.db.models import Q, Sum
 from django.template.loader import render_to_string
 from django.test import TestCase
@@ -35,6 +36,7 @@ from apps.analytics.services.customer_kpis import (
     CustomerProfileService,
     CustomerKpisExports,
 )
+from apps.analytics.management.commands.benchmark_yearly_sale_exports import run_export_benchmark
 from apps.analytics.tasks import generate_yearly_sale_breakdown_report_task
 from apps.core.models import GeneratedReport
 from apps.customers.models import Customer, CustomerAssignment, CustomerType, CustomerAgreement, CommercialBenefit, AccountsReceivable
@@ -1163,6 +1165,54 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         for fmt in ('parquet', 'json', 'csv'):
             self.assertIn(f'{export_path}?export_format={fmt}&', html)
             self.assertIn(f'route={self.route_a.id}', html)
+
+    def test_benchmark_yearly_sale_exports_command_and_metrics(self):
+        """
+        receives no parameters and verifies the export benchmark helper and management command across formats.
+        returns none after asserting cross-format numeric parity, smaller parquet storage, and faster columnar reads.
+        raises assertionerror if totals differ across formats or parquet fails storage and projection benchmarks.
+        """
+        db_results = run_export_benchmark(
+            dimension='customer_productclass_product',
+            csv_partitions=2,
+            repeat=2,
+            synthetic_rows=0,
+        )
+        self.assertGreater(db_results['row_count'], 0)
+        db_parity = db_results['totals_parity']
+        self.assertAlmostEqual(db_parity['parquet'], db_parity['csv'], places=2)
+        self.assertAlmostEqual(db_parity['parquet'], db_parity['multi_csv'], places=2)
+        self.assertAlmostEqual(db_parity['parquet'], db_parity['json'], places=2)
+
+        vol_results = run_export_benchmark(
+            dimension='customer_productclass_product',
+            csv_partitions=4,
+            repeat=3,
+            synthetic_rows=2000,
+        )
+        self.assertEqual(vol_results['row_count'], 2000)
+        self.assertLess(vol_results['parquet_bytes'], vol_results['csv_bytes'])
+        self.assertLess(vol_results['parquet_bytes'], vol_results['json_bytes'])
+        self.assertLess(vol_results['parquet_proj_ms'], vol_results['multi_csv_proj_ms'])
+        self.assertLess(vol_results['parquet_proj_ms'], vol_results['json_proj_ms'])
+
+        vol_parity = vol_results['totals_parity']
+        self.assertAlmostEqual(vol_parity['parquet'], vol_parity['csv'], places=2)
+        self.assertAlmostEqual(vol_parity['parquet'], vol_parity['multi_csv'], places=2)
+        self.assertAlmostEqual(vol_parity['parquet'], vol_parity['json'], places=2)
+
+        out = io.StringIO()
+        call_command(
+            'benchmark_yearly_sale_exports',
+            synthetic_rows=500,
+            csv_partitions=4,
+            repeat=2,
+            stdout=out,
+        )
+        output_text = out.getvalue()
+        self.assertIn('Apache Parquet', output_text)
+        self.assertIn('Multi-CSV', output_text)
+        self.assertIn('Storage savings vs CSV', output_text)
 
 
 class CustomerKpisAgreementsTestCase(TestCase):
