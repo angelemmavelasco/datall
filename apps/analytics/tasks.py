@@ -213,8 +213,9 @@ def generate_monthly_sale_breakdown_report_task(user_id: int, req_data: dict | s
 
 def save_target_achievement_report_file_task(report_id: int, temp_file_path: str, filename: str):
     """
-    persists an already generated report file to storage in background
-    without blocking the user's initial direct download.
+    receives a generated report identifier, a temporary file path, and the target filename.
+    returns true when the file is saved to storage and false if the temporary file is missing.
+    raises generatedreport doesnotexist or storage io errors if database lookup or saving fails.
     """
     try:
         report = GeneratedReport.objects.get(id=report_id)
@@ -372,6 +373,11 @@ def generate_yearly_sale_breakdown_report_task(
         cleaned_data: dict,
         report_id: int | None = None,
     ):
+    """
+    receives a user identifier, request filter data, cleaned filter values, and an optional report identifier.
+    returns true after generating and persisting the yearly sale breakdown export file.
+    raises user doesnotexist, generatedreport doesnotexist, or export serialization errors on failure.
+    """
     try:
         user = User.objects.get(id=user_id)
 
