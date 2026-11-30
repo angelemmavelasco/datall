@@ -1145,6 +1145,25 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
                     elif fmt == 'parquet':
                         self.assertGreater(pq.read_table(io.BytesIO(data)).num_rows, 0)
 
+    def test_yearly_sale_breakdown_template_renders_format_export_links(self):
+        """
+        receives no parameters and verifies yearly sale breakdown template renders parquet, json, and csv links.
+        returns none after asserting all three export links preserve active query filter parameters.
+        raises assertionerror if any format export link is missing or omits active filter parameters.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_view')
+        response = self.client.get(url, {
+            'dimension': 'customer_productclass_product',
+            'route': [self.route_a.id],
+        })
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode('utf-8')
+        export_path = reverse('analytics:yearly_sale_breakdown_export_view')
+        for fmt in ('parquet', 'json', 'csv'):
+            self.assertIn(f'{export_path}?export_format={fmt}&', html)
+            self.assertIn(f'route={self.route_a.id}', html)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """

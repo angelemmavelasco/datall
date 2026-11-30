@@ -14,10 +14,26 @@
         {% include available_actions %}
     {% endif %}
 
-    <a href="{% url 'analytics:yearly_sale_breakdown_export_view' %}{% if query_string %}?{{ query_string }}{% endif %}" class="hover:text-hover text-strong transition-colors cursor-pointer shrink-0 flex items-center gap-1">
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-down-to-line-icon lucide-arrow-down-to-line"><path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/></svg>
+
+    <a href="{% url 'analytics:yearly_sale_breakdown_export_view' %}?export_format=parquet{% if query_string %}&{{ query_string }}{% endif %}" class="hover:text-hover text-strong transition-colors cursor-pointer shrink-0 flex items-center gap-1">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-columns-4 preview-icon"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7.5 3v18"/><path d="M12 3v18"/><path d="M16.5 3v18"/></svg>
         <span>
-            Exportar
+            Exportar a parquet
+        </span>
+    </a>
+
+    <a href="{% url 'analytics:yearly_sale_breakdown_export_view' %}?export_format=json{% if query_string %}&{{ query_string }}{% endif %}" class="hover:text-hover text-strong transition-colors cursor-pointer shrink-0 flex items-center gap-1">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-braces preview-icon"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1"/><path d="M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1"/></svg>
+        <span>
+            Exportar a JSON
+        </span>
+    </a>
+
+
+    <a href="{% url 'analytics:yearly_sale_breakdown_export_view' %}?export_format=csv{% if query_string %}&{{ query_string }}{% endif %}" class="hover:text-hover text-strong transition-colors cursor-pointer shrink-0 flex items-center gap-1">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-spreadsheet preview-icon"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 13h2"/><path d="M14 13h2"/><path d="M8 17h2"/><path d="M14 17h2"/></svg>
+        <span>
+            Exportar CSV
         </span>
     </a>
 
@@ -47,7 +63,6 @@
 {% endblock %}
 
 {% block content %}
-<!-- pantalla de carga -->
 <div id="table-loading-overlay" class="hidden fixed inset-0 z-50 bg-page/80 backdrop-blur-xs flex flex-col items-center justify-center p-6 gap-3 text-center select-none">
     <div class="p-6 flex flex-col items-center gap-3 max-w-xs">
         <div class="text-hover scale-150 py-2">
@@ -174,11 +189,9 @@
             }
 
             if (!isOpening) {
-                // hide all descendants recursively
                 const allDescendants = document.querySelectorAll('.child-' + nodeId);
                 allDescendants.forEach(el => el.classList.add('hidden'));
 
-                // reset descendant icons to right-chevron
                 const descendantIcons = document.querySelectorAll('[id^="icon-' + nodeId + '_"]');
                 descendantIcons.forEach(ic => {
                     ic.classList.remove('lucide-circle-chevron-down');
@@ -187,7 +200,6 @@
                 });
             }
         } else {
-            // first click while htmx is loading
             if (icon) {
                 icon.classList.remove('lucide-circle-chevron-right');
                 icon.classList.add('lucide-circle-chevron-down');
@@ -197,7 +209,6 @@
     }
 
     function togglePivot(targetClass, iconId) {
-        // legacy compatibility alias if called
         toggleNode(targetClass, iconId, targetClass);
     }
 </script>
