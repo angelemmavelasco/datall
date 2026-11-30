@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import os
+import tempfile
 from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
@@ -9,6 +10,7 @@ import openpyxl
 import pyarrow as pa
 import pyarrow.parquet as pq
 from django.contrib.auth import get_user_model
+from django.core.files.storage import FileSystemStorage
 from django.db.models import Q, Sum
 from django.template.loader import render_to_string
 from django.test import TestCase
@@ -33,6 +35,7 @@ from apps.analytics.services.customer_kpis import (
     CustomerProfileService,
     CustomerKpisExports,
 )
+from apps.analytics.tasks import generate_yearly_sale_breakdown_report_task
 from apps.core.models import GeneratedReport
 from apps.customers.models import Customer, CustomerAssignment, CustomerType, CustomerAgreement, CommercialBenefit, AccountsReceivable
 from apps.human_resources.models import BusinessUnit
@@ -1105,6 +1108,42 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertIn(f'route={self.route_a.id}', query_string)
         self.assertNotIn('export_format', query_string)
         self.assertNotIn('page=', query_string)
+
+    def test_generate_yearly_sale_breakdown_report_task_formats(self):
+        """
+        receives no parameters and verifies background report generation task persists csv, json, and parquet files.
+        returns none after asserting completed report statuses, matching extensions, and valid file contents.
+        raises assertionerror if saved report extensions, sizes, or parsed contents fail expectations.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            local_storage = FileSystemStorage(location=tmp_dir)
+            with patch.object(GeneratedReport._meta.get_field('file'), 'storage', local_storage):
+                for fmt in ('csv', 'json', 'parquet'):
+                    report = GeneratedReport.objects.create(
+                        user=self.user,
+                        title=f'Test {fmt}',
+                        module_name='yearly_sale_breakdown',
+                    )
+                    ok = generate_yearly_sale_breakdown_report_task(
+                        user_id=self.user.id,
+                        req_data={'dimension': 'customer_productclass_product'},
+                        cleaned_data={},
+                        report_id=report.id,
+                        export_format=fmt,
+                    )
+                    self.assertTrue(ok)
+                    report.refresh_from_db()
+                    self.assertEqual(report.status, GeneratedReport.Status.COMPLETED)
+                    self.assertTrue(report.file.name.endswith(f'.{fmt}'))
+                    self.assertGreater(report.file_size, 0)
+                    with report.file.open('rb') as saved_file:
+                        data = saved_file.read()
+                    if fmt == 'csv':
+                        self.assertGreater(len(list(csv.reader(io.StringIO(data.decode('utf-8-sig'))))), 1)
+                    elif fmt == 'json':
+                        self.assertGreater(len(json.loads(data.decode('utf-8'))), 0)
+                    elif fmt == 'parquet':
+                        self.assertGreater(pq.read_table(io.BytesIO(data)).num_rows, 0)
 
 
 class CustomerKpisAgreementsTestCase(TestCase):

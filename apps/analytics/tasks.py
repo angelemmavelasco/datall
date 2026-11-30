@@ -372,10 +372,11 @@ def generate_yearly_sale_breakdown_report_task(
         req_data: dict | str,
         cleaned_data: dict,
         report_id: int | None = None,
+        export_format: str | None = None,
     ):
     """
-    receives a user identifier, request filter data, cleaned filter values, and an optional report identifier.
-    returns true after generating and persisting the yearly sale breakdown export file.
+    receives a user identifier, request filter data, cleaned filters, an optional report id, and export format.
+    returns true after generating and persisting the requested csv, json, or parquet breakdown export file.
     raises user doesnotexist, generatedreport doesnotexist, or export serialization errors on failure.
     """
     try:
@@ -408,12 +409,20 @@ def generate_yearly_sale_breakdown_report_task(
         )
 
         exports_service = YearlySaleBreakdownExports(breakdown_service=breakdown_service)
-        csv_file = exports_service.export_yearly_sale_breakdown_csv(is_seller=is_seller)
-        file_bytes = csv_file.getvalue()
+        format_map = {
+            'csv': (exports_service.export_yearly_sale_breakdown_csv, 'csv'),
+            'json': (exports_service.export_yearly_sale_breakdown_json, 'json'),
+            'parquet': (exports_service.export_yearly_sale_breakdown_parquet, 'parquet'),
+        }
+        raw_format = (export_format or q_data.get('export_format') or 'csv').strip().lower()
+        resolved_format = raw_format if raw_format in format_map else 'csv'
+        export_method, file_ext = format_map[resolved_format]
+        export_file = export_method(is_seller=is_seller)
+        file_bytes = export_file.getvalue()
 
         if report_id:
             report = GeneratedReport.objects.get(id=report_id)
-            filename = f"reporte_desglose_anual_ventas_{dimension}_{timezone.localdate().strftime('%Y%m%d_%H%M%S')}.csv"
+            filename = f"reporte_desglose_anual_ventas_{dimension}_{timezone.localdate().strftime('%Y%m%d_%H%M%S')}.{file_ext}"
             report.file.save(filename, ContentFile(file_bytes), save=False)
             report.file_size = len(file_bytes)
             report.status = GeneratedReport.Status.COMPLETED
