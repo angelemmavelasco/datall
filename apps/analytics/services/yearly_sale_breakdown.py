@@ -1,8 +1,11 @@
 import csv
 import io
+import json
 from dataclasses import dataclass, field
 from typing import Any
 from collections import defaultdict
+import pyarrow as pa
+import pyarrow.parquet as pq
 from django.db.models import Max, Min, QuerySet, Sum, Q
 from django.utils import timezone
 
@@ -247,7 +250,6 @@ class YearlySaleBreakdownService:
             else:
                 growth = 0.0
 
-            #precomputed qualitative evaluation for margins
             if margin >= 43:
                 margin_label = 'Excelente'
                 margin_class = 'text-emerald-600'
@@ -264,7 +266,6 @@ class YearlySaleBreakdownService:
                 margin_label = 'Muy malo'
                 margin_class = 'text-red-500'
 
-            #precomputed classes for growth badges
             if growth > 0:
                 growth_badge_class = 'border border-emerald-500 text-emerald-500 bg-emerald-500/10'
             elif growth < 0:
@@ -289,7 +290,11 @@ class YearlySaleBreakdownService:
         return result
 
     def get_level_1_queryset(self) -> QuerySet:
-        """returns queryset of distinct level 1 ids ordered by overall total net sales"""
+        """
+        receives no parameters and aggregates net sales for level 1 entities in the configured dimension.
+        returns a django queryset of distinct level 1 identifiers ordered by total net sales descending.
+        raises fielderror or databaseerror if the dimension field lookup or database aggregation fails.
+        """
         l1_id = self.l1_id_field
 
         return (
@@ -301,7 +306,9 @@ class YearlySaleBreakdownService:
 
     def get_level_1_items(self, top_l1_ids: list[Any]) -> list[dict[str, Any]]:
         """
-        fetches and returns level 1 items with their annual totals for the initial page load
+        receives a list of level 1 entity identifiers for the current page.
+        returns a list of dictionaries with entity metadata and flattened annual sales totals.
+        raises databaseerror or keyerror if entity lookup or dimension configuration fails.
         """
         if not top_l1_ids:
             return []
@@ -339,7 +346,6 @@ class YearlySaleBreakdownService:
                 totals_map[k1_id][y]['net'] += net
                 totals_map[k1_id][y]['profit'] += profit
 
-        # preserve pagination order from top_l1_ids
         result = []
         is_route = 'route' in l1_id and l1_model == Route
         is_customer = 'customer' in l1_id and l1_model == Customer
@@ -371,7 +377,9 @@ class YearlySaleBreakdownService:
 
     def get_level_children(self, target_level: int, parent_filters: dict[str, Any]) -> list[dict[str, Any]]:
         """
-        fetches and returns child items for a given level and parent filter criteria
+        receives a target hierarchy level integer and a parent filters dictionary.
+        returns a list of child node dictionaries with annual totals and an optional aggregated other row.
+        raises keyerror or databaseerror if the target level configuration or transaction query fails.
         """
         depth = self.dimension_config['depth']
         if target_level > depth:
@@ -380,7 +388,6 @@ class YearlySaleBreakdownService:
         target_id_field = self.dimension_config[f'l{target_level}_id']
         target_model = self.dimension_config[f'l{target_level}_model']
 
-        # build filter criteria for transactions from parent identifiers
         tx_filters = {}
         for lvl in range(1, target_level):
             parent_val = parent_filters.get(f'l{lvl}_id')
@@ -399,7 +406,6 @@ class YearlySaleBreakdownService:
             .order_by()
         )
 
-        # aggregate into totals per child
         child_totals: dict[Any, dict[int, dict[str, float]]] = defaultdict(self._init_annual_totals)
         child_net_sum: dict[Any, float] = defaultdict(float)
 
@@ -416,10 +422,8 @@ class YearlySaleBreakdownService:
                 child_totals[c_id][y]['profit'] += profit
                 child_net_sum[c_id] += net
 
-        # sort children by sales descending
         sorted_children = sorted(child_net_sum.items(), key=lambda x: x[1], reverse=True)
 
-        # limit by level
         if target_level == 2:
             limit = 100 if depth >= 3 else 50
         elif target_level == 3:
@@ -485,7 +489,6 @@ class YearlySaleBreakdownService:
 
             result.append(item_data)
 
-        # add aggregated 'otros' row if threshold was exceeded
         if other_pairs:
             other_totals = self._init_annual_totals()
             for o_id, _ in other_pairs:
@@ -922,11 +925,13 @@ class YearlySaleBreakdownService:
 class YearlySaleBreakdownExports:
     breakdown_service: YearlySaleBreakdownService
 
-    def export_yearly_sale_breakdown_csv(self, is_seller: bool = False) -> io.BytesIO:
+    def _build_export_dataset(
+        self, is_seller: bool = False
+    ) -> tuple[list[str], list[list[Any]], list[str]]:
         """
-        exports the full yearly sale breakdown dataset to a csv buffer with utf-8-sig encoding.
-        respects active filters, user permissions for seller margin, and includes assigned route
-        and route business unit for customer entities.
+        receives a boolean indicating whether seller margin rules apply to the export columns.
+        returns a tuple with column headers, ordered flat data rows, and column type markers.
+        raises databaseerror or keyerror if queryset aggregation or dimension lookup fails.
         """
         config = self.breakdown_service.dimension_config
         depth = config['depth']
@@ -966,7 +971,6 @@ class YearlySaleBreakdownExports:
                     if val is not None:
                         level_ids[i].add(val)
 
-        # batch fetch entity names for each hierarchy level
         names_map: dict[int, dict[Any, str]] = {}
         customer_assignment_map: dict[str, dict[str, str]] = {}
 
@@ -975,7 +979,6 @@ class YearlySaleBreakdownExports:
             ids = level_ids[i]
             if ids:
                 names_map[i] = dict(model.objects.filter(id__in=ids).values_list('id', 'name'))
-                # if the entity is customer, also fetch active route assignment and route business unit
                 if model == Customer:
                     today = timezone.localdate()
                     active_assignments = (
@@ -990,15 +993,15 @@ class YearlySaleBreakdownExports:
                         r_name = assign.get('route__name') or ''
                         bu_name = assign.get('route__business_unit__name') or ''
                         customer_assignment_map[cid] = {
-                            'route_id': r_id,
+                            'route_id': str(r_id),
                             'route_name': r_name.strip(),
                             'business_unit': bu_name.strip(),
                         }
             else:
                 names_map[i] = {}
 
-        # build dynamic csv headers
         headers: list[str] = []
+        column_types: list[str] = []
         for i in range(1, depth + 1):
             model = config[f'l{i}_model']
             label = config[f'l{i}_label']
@@ -1010,28 +1013,28 @@ class YearlySaleBreakdownExports:
                     'Ruta Asignada',
                     'Gerencia de Ruta',
                 ])
+                column_types.extend(['string', 'string', 'string', 'string', 'string'])
             elif model == BusinessUnit:
                 headers.append(label)
+                column_types.append('string')
             else:
                 headers.extend([f'ID {label}', label])
+                column_types.extend(['string', 'string'])
 
         for y in years:
             headers.append(f'Venta Neta {y}')
             headers.append(f'Crecimiento % {y}')
+            column_types.extend(['float', 'float'])
             if is_seller:
                 headers.append(f'Margen {y}')
+                column_types.append('string')
             else:
                 headers.append(f'Margen % {y}')
                 headers.append(f'Clasificación Margen {y}')
+                column_types.extend(['float', 'string'])
 
-        # sort combinations by total net sales descending
         sorted_combos = sorted(combos.items(), key=lambda x: combo_total_net[x[0]], reverse=True)
-
-        buffer = io.BytesIO()
-        buffer.write(b'\xef\xbb\xbf')  # utf-8 bom for seamless excel compatibility
-        text_wrapper = io.TextIOWrapper(buffer, encoding='utf-8', newline='')
-        writer = csv.writer(text_wrapper)
-        writer.writerow(headers)
+        rows: list[list[Any]] = []
 
         for combo_key, totals in sorted_combos:
             row_data: list[Any] = []
@@ -1088,10 +1091,59 @@ class YearlySaleBreakdownExports:
 
                 prev_net = net
 
-            writer.writerow(row_data)
+            rows.append(row_data)
+
+        return headers, rows, column_types
+
+    def export_yearly_sale_breakdown_csv(self, is_seller: bool = False) -> io.BytesIO:
+        """
+        receives a boolean indicating whether seller margin labels replace numeric margin percentages.
+        returns a rewound bytesio buffer containing the utf-8-sig csv export for the active breakdown.
+        raises databaseerror or unicodeencodeerror if queryset evaluation or csv encoding fails.
+        """
+        headers, rows, _ = self._build_export_dataset(is_seller=is_seller)
+
+        buffer = io.BytesIO()
+        buffer.write(b'\xef\xbb\xbf')
+        text_wrapper = io.TextIOWrapper(buffer, encoding='utf-8', newline='')
+        writer = csv.writer(text_wrapper)
+        writer.writerow(headers)
+        writer.writerows(rows)
 
         text_wrapper.flush()
         text_wrapper.detach()
+        buffer.seek(0)
+        return buffer
+
+    def export_yearly_sale_breakdown_json(self, is_seller: bool = False) -> io.BytesIO:
+        """
+        receives a boolean indicating whether seller margin labels replace numeric margin percentages.
+        returns a rewound bytesio buffer containing utf-8 json record objects for the active breakdown.
+        raises databaseerror or typeerror if queryset evaluation or json serialization fails.
+        """
+        headers, rows, _ = self._build_export_dataset(is_seller=is_seller)
+        records = [dict(zip(headers, row)) for row in rows]
+        payload = json.dumps(records, ensure_ascii=False).encode('utf-8')
+        buffer = io.BytesIO(payload)
+        buffer.seek(0)
+        return buffer
+
+    def export_yearly_sale_breakdown_parquet(self, is_seller: bool = False) -> io.BytesIO:
+        """
+        receives a boolean indicating whether seller margin labels replace numeric margin percentages.
+        returns a rewound bytesio buffer containing a snappy compressed apache parquet columnar table.
+        raises databaseerror, valueerror, or arrowinvalid if querying or parquet serialization fails.
+        """
+        headers, rows, column_types = self._build_export_dataset(is_seller=is_seller)
+        arrays = []
+        for col_idx, col_type in enumerate(column_types):
+            col_values = [row[col_idx] for row in rows]
+            arrow_type = pa.float64() if col_type == 'float' else pa.string()
+            arrays.append(pa.array(col_values, type=arrow_type))
+
+        table = pa.Table.from_arrays(arrays, names=headers)
+        buffer = io.BytesIO()
+        pq.write_table(table, buffer, compression='snappy')
         buffer.seek(0)
         return buffer
 

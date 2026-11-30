@@ -1,10 +1,15 @@
+import tempfile
+from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.contrib.contenttypes.models import ContentType
+from django.core.files.base import ContentFile
+from django.core.files.storage import FileSystemStorage
 from django.template.loader import render_to_string
 from django.test import RequestFactory, TestCase
+from django.urls import reverse
 
-from apps.core.models import ActivityLog, Module, Reference, Submodule
+from apps.core.models import ActivityLog, GeneratedReport, Module, Reference, Submodule
 from apps.core.services.activity_logs import ActivityLogsService
 
 User = get_user_model()
@@ -106,3 +111,42 @@ class ActivityLogsServiceTests(TestCase):
         self.assertIn('Alice Uno (@user_a)', html)
         self.assertIn('Bob Dos (@user_b)', html)
         self.assertIn('Core &gt; Actividad', html)
+
+
+class ReportDownloadMimeTypesTests(TestCase):
+    """
+    validates generated report downloads return proper content types for json and apache parquet files.
+    receives local temporary storage fixtures and tests authenticated download responses.
+    raises assertionerror if content type headers or file contents do not match stored artifacts.
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='rep_user', password='p')
+
+    def test_download_view_serves_json_and_parquet_content_types(self):
+        """
+        receives no parameters and verifies report download responses for json and parquet files.
+        returns none after asserting status code 200, expected mime types, and exact file bytes.
+        raises assertionerror if content type headers or response payloads differ from expectations.
+        """
+        self.client.force_login(self.user)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            local_storage = FileSystemStorage(location=tmp_dir, base_url='/media/')
+            with patch.object(GeneratedReport._meta.get_field('file'), 'storage', local_storage):
+                cases = [
+                    ('sample.json', b'[{"id": "1"}]', 'application/json'),
+                    ('sample.parquet', b'PAR1mockdataPAR1', 'application/vnd.apache.parquet'),
+                ]
+                for filename, payload, expected_ct in cases:
+                    report = GeneratedReport.objects.create(
+                        user=self.user,
+                        title=filename,
+                        module_name='yearly_sale_breakdown',
+                        status=GeneratedReport.Status.COMPLETED,
+                    )
+                    report.file.save(filename, ContentFile(payload), save=True)
+                    url = reverse('core:report_download_view', kwargs={'pk': report.pk})
+                    response = self.client.get(url)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response['Content-Type'], expected_ct)
+                    self.assertEqual(response.content, payload)

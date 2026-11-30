@@ -16,7 +16,6 @@ from django.utils import timezone
 
 from decimal import Decimal
 
-#base services qs
 from apps.customers.services.accounts_receivables import AccountsReceivablesService, AccountsReceivablesStats
 from apps.sales.services.sale_transactions import SaleTransactionsService
 from apps.sales.services.sale_targets import SaleTargetsService
@@ -24,7 +23,6 @@ from apps.customers.services.customers import CustomersService
 from apps.sales.services.routes import RoutesService
 from apps.human_resources.models import BusinessUnit
 
-#base services analytics
 from apps.products.services.stocks import StocksService
 from apps.analytics.filters import SalesDashboardFilter, CustomerKpisFilter, RouteKpisFilter, CommercialRiskFilter, CollectionsDashboardFilter, TargetAchievementFilter, YearlySaleBreakdownFilter, MonthlySaleBreakdownFilter, StockBreakdownFilter
 from apps.analytics.services.sales_dashboard import SalesDashboardService
@@ -40,7 +38,6 @@ from apps.analytics.services.stock_breakdown import StockBreakdownService
 def sales_dashboard_view(request):
     template = 'analytics/sales_dashboard/sales_dashboard.html'
 
-    # Default date range: current month
     today = timezone.localdate()
     first_day_curr_month = today.replace(day=1)
     last_day_curr_month = (first_day_curr_month + relativedelta(months=1)) - timedelta(days=1)
@@ -51,7 +48,6 @@ def sales_dashboard_view(request):
     if 'date_end' not in req_data:
         req_data['date_end'] = last_day_curr_month.strftime('%Y-%m-%d')
 
-    #base service
     tx_service = SaleTransactionsService(user=request.user)
     base_tx_qs = tx_service.read_transactions_by_allowed_routes()
     filter_set = SalesDashboardFilter(req_data, queryset=base_tx_qs, request=request)
@@ -69,7 +65,6 @@ def sales_dashboard_view(request):
         date_end=date_end
     )
 
-    # for htmx lookup
     selected_customer_ids = request.GET.getlist('customer')
     customers_service = CustomersService(user=request.user)
     cust_base = customers_service.read_customers()
@@ -119,7 +114,6 @@ def customer_kpis_view(request):
     start_time = perf_counter()
     template = 'analytics/customer_kpis/customer_kpis.html'
 
-    # base services
     customer_service = CustomersService(user=request.user)
     customer_qs = customer_service.read_customers()
 
@@ -129,7 +123,6 @@ def customer_kpis_view(request):
     ar_service = AccountsReceivablesService(user=request.user)
     ar_allowed_ctm = ar_service.read_ars_by_allowed_customers()
 
-    #default contrib period
     today = timezone.localdate()
     first_day_curr_month = today.replace(day=1)
     last_day_q = first_day_curr_month - relativedelta(days=1)
@@ -141,7 +134,6 @@ def customer_kpis_view(request):
     if not req_data.get('end_contrib'):
         req_data['end_contrib'] = last_day_q.strftime('%Y-%m-%d')
 
-    #set filters
     filter_set = CustomerKpisFilter(req_data, queryset=customer_qs, request=request)
     filtered_customers_qs = filter_set.qs
     cleaned_data = filter_set.form.cleaned_data if filter_set.is_valid() else {}
@@ -151,7 +143,6 @@ def customer_kpis_view(request):
     show_contrib = request.GET.get('show_contrib') == '1'
     show_monthly = request.GET.get('show_monthly') == '1'
 
-    #set main service
     customer_kpis_service = CustomerKpisService(
         user=request.user,
         customers_qs=filtered_customers_qs,
@@ -221,7 +212,6 @@ def product_kpis_view(request):
 def route_kpis_view(request):
     template = 'analytics/route_kpis/route_kpis.html'
 
-    # base services
     customer_service = CustomersService(user=request.user)
     customer_qs = customer_service.read_customers()
 
@@ -238,7 +228,6 @@ def route_kpis_view(request):
     allowed_routes = routes_service.read_routes().order_by('id')
     first_route = allowed_routes.first()
 
-    # default date range current month
     today = timezone.localdate()
     first_day_curr_month = today.replace(day=1)
     last_day_curr_month = (first_day_curr_month + relativedelta(months=1)) - timedelta(days=1)
@@ -251,7 +240,6 @@ def route_kpis_view(request):
     if not req_data.get('date_end'):
         req_data['date_end'] = last_day_curr_month.strftime('%Y-%m-%d')
 
-    # set filters
     filter_set = RouteKpisFilter(req_data, queryset=allowed_routes, request=request)
     cleaned_data = filter_set.form.cleaned_data if filter_set.is_valid() else {}
 
@@ -259,7 +247,6 @@ def route_kpis_view(request):
     date_start = cleaned_data.get('date_start') or req_data.get('date_start')
     date_end = cleaned_data.get('date_end') or req_data.get('date_end')
 
-    # route service
     route_service = RouteKpisService(
         user=request.user,
         route=selected_route,
@@ -311,7 +298,6 @@ def collections_dashboard_view(request):
     filter_set = AccountsReceivableFilter(request.GET or None, queryset=ars_qs, request=request)
     filtered_ars_qs = filter_set.qs
 
-    # for htmx lookup in customer filter
     selected_customer_ids = request.GET.getlist('customer')
     customers_service = CustomersService(user=request.user)
     cust_base = customers_service.read_customers()
@@ -319,10 +305,8 @@ def collections_dashboard_view(request):
     cust_remaining = cust_base.exclude(pk__in=selected_customer_ids).order_by('name', 'id')[:20]
     initial_customers = list(cust_selected) + list(cust_remaining)
 
-    #general KPIs
     kpis = stats_service.stats(qs=filtered_ars_qs)
 
-    #customer breakdown pagination
     customer_breakdown_qs = stats_service.customer_breakdown(qs=filtered_ars_qs)
     paginator = Paginator(customer_breakdown_qs, 100)
     page_number = request.GET.get('page', 1)
@@ -354,7 +338,6 @@ def collections_dashboard_view(request):
 def commercial_risk_view(request):
     template = 'analytics/commercial_risk/commercial_risk.html'
 
-    # base services
     customer_service = CustomersService(user=request.user)
     customer_qs = customer_service.read_customers()
 
@@ -365,7 +348,6 @@ def commercial_risk_view(request):
     allowed_routes = routes_service.read_routes().order_by('id')
     first_route = allowed_routes.first()
 
-    # default date range from Jan 1 of previous year to last closed month
     today = timezone.localdate()
     end_q_date = today.replace(day=1) - relativedelta(days=1)
     default_start_date = date(today.year - 1, 1, 1)
@@ -378,7 +360,6 @@ def commercial_risk_view(request):
     if not req_data.get('date_end'):
         req_data['date_end'] = end_q_date.strftime('%Y-%m-%d')
 
-    # set filters
     filter_set = CommercialRiskFilter(req_data, queryset=allowed_routes, request=request)
     cleaned_data = filter_set.form.cleaned_data if filter_set.is_valid() else {}
 
@@ -386,7 +367,6 @@ def commercial_risk_view(request):
     date_start = cleaned_data.get('date_start') or req_data.get('date_start')
     date_end = cleaned_data.get('date_end') or req_data.get('date_end')
 
-    # commercial risk service
     risk_service = CommercialRiskService(
         user=request.user,
         route=selected_route,
@@ -442,18 +422,13 @@ def commercial_risk_view(request):
 
 @login_required
 def target_achievement_view(request):
-    # time tracking to check performance at the end of the request.
-    # this does not consider dom rendering time
     start_time = perf_counter()
-    # to track an unique request
     request_id = uuid.uuid4().hex
 
     template = 'analytics/target_achievement/target_achievement.html'
 
-    #default current month
     today = timezone.localdate()
     first_day_curr_month = today.replace(day=1)
-    # avoid having month mismatch in December
     if today.month == 12:
         last_day_curr_month = date(today.year, 12, 31)
     else:
@@ -466,7 +441,6 @@ def target_achievement_view(request):
     if 'date_end' not in req_data:
         req_data['date_end'] = last_day_curr_month.strftime('%Y-%m-%d')
 
-    #base services
     targets_service = SaleTargetsService(user=request.user)
     base_targets_qs = targets_service.read_sale_targets()
 
@@ -487,7 +461,6 @@ def target_achievement_view(request):
     date_start = cleaned_data.get('date_start') or req_data.get('date_start')
     date_end = cleaned_data.get('date_end') or req_data.get('date_end')
 
-    #apply filters
     filtered_tx_qs = base_tx_qs
     filtered_routes_qs = allowed_routes_qs
     filtered_customers_qs = base_customers_qs
@@ -591,6 +564,11 @@ def target_achievement_view(request):
 
 @login_required
 def yearly_sale_breakdown_view(request):
+    """
+    receives an authenticated http request with optional dimension, filter, and pagination query parameters.
+    returns an http response rendering the yearly sale breakdown page or htmx table rows partial.
+    raises databaseerror or templatedoesnotexist if queryset aggregation or template rendering fails.
+    """
     init = perf_counter()
     template = 'analytics/yearly_sale_breakdown/yearly_sale_breakdown.html'
 
@@ -600,7 +578,6 @@ def yearly_sale_breakdown_view(request):
 
     dimension = req_data.get('dimension', 'customer_productclass_product')
 
-    # perspective determination
     sale_transaction_service = SaleTransactionsService(user=request.user)
     perspective = YearlySaleBreakdownService.get_perspective(dimension)
     if perspective == 'customers':
@@ -608,12 +585,10 @@ def yearly_sale_breakdown_view(request):
     else:
         tx_qs = sale_transaction_service.read_transactions_by_allowed_routes()
 
-    # filters
     filter_set = YearlySaleBreakdownFilter(req_data, queryset=tx_qs, request=request)
     filtered_tx_qs = filter_set.qs
     cleaned_data = filter_set.form.cleaned_data if filter_set.is_valid() else {}
 
-    # service initialization
     breakdown_service = YearlySaleBreakdownService(
         queryset=filtered_tx_qs,
         dimension=dimension,
@@ -621,24 +596,22 @@ def yearly_sale_breakdown_view(request):
         cleaned_data=cleaned_data,
     )
 
-    # level 1 pagination
     l1_qs = breakdown_service.get_level_1_queryset()
     paginator = Paginator(l1_qs, 50)
     page_number = request.GET.get('page', 1)
     page_obj = paginator.get_page(page_number)
 
-    # level 1 ids for the current page
     l1_id_field = breakdown_service.l1_id_field
     top_l1_ids = [
         item[l1_id_field] for item in page_obj.object_list if item.get(l1_id_field) is not None
     ]
 
-    # level 1 items calculation for the page data
     items = breakdown_service.get_level_1_items(top_l1_ids)
 
     query_dict = req_data.copy()
-    if 'page' in query_dict:
-        del query_dict['page']
+    for param in ('page', 'export_format'):
+        if param in query_dict:
+            del query_dict[param]
     
     end = perf_counter()
     perf = end - init
@@ -675,7 +648,9 @@ def yearly_sale_breakdown_view(request):
 @login_required
 def yearly_sale_breakdown_children_view(request):
     """
-    lazy loads and returns child rows for a given breakdown hierarchy node
+    receives an authenticated http request with dimension, hierarchy level, and parent node query parameters.
+    returns an http response rendering the lazy loaded child rows partial for the requested breakdown node.
+    raises databaseerror or templatedoesnotexist if child aggregation or template rendering fails.
     """
     req_data = request.GET.copy()
     dimension = req_data.get('dimension', 'customer_productclass_product')
@@ -692,7 +667,6 @@ def yearly_sale_breakdown_children_view(request):
         'parent_node_id': req_data.get('parent_node_id', ''),
     }
 
-    # perspective determination
     sale_transaction_service = SaleTransactionsService(user=request.user)
     perspective = YearlySaleBreakdownService.get_perspective(dimension)
     if perspective == 'customers':
@@ -700,12 +674,10 @@ def yearly_sale_breakdown_children_view(request):
     else:
         tx_qs = sale_transaction_service.read_transactions_by_allowed_routes()
 
-    # filters
     filter_set = YearlySaleBreakdownFilter(req_data, queryset=tx_qs, request=request)
     filtered_tx_qs = filter_set.qs
     cleaned_data = filter_set.form.cleaned_data if filter_set.is_valid() else {}
 
-    # service initialization
     breakdown_service = YearlySaleBreakdownService(
         queryset=filtered_tx_qs,
         dimension=dimension,
@@ -754,7 +726,6 @@ def monthly_sale_breakdown_view(request):
 
     selected_year = int(req_data.get('year', today.year))
 
-    #base services
     sale_transaction_service = SaleTransactionsService(user=request.user)
     base_tx_qs = sale_transaction_service.read_transactions_by_allowed_routes()
 
@@ -770,7 +741,6 @@ def monthly_sale_breakdown_view(request):
     routes_service = RoutesService(user=request.user)
     allowed_routes_qs = routes_service.read_routes().order_by('id')
 
-    #filter
     filter_set = MonthlySaleBreakdownFilter(req_data, queryset=base_tx_qs, request=request)
     filtered_tx_qs = filter_set.qs
     cleaned_data = filter_set.form.cleaned_data if filter_set.is_valid() else {}
@@ -880,7 +850,9 @@ def stock_breakdown_view(request):
 @login_required
 def stock_breakdown_children_view(request):
     """
-    lazy loads and returns child rows for a given stock breakdown hierarchy node
+    receives an authenticated http request with stock dimension, target level, and parent node parameters.
+    returns an http response rendering the lazy loaded stock breakdown child rows partial.
+    raises databaseerror or templatedoesnotexist if stock aggregation or template rendering fails.
     """
     req_data = request.GET.copy()
     dimension = req_data.get('dimension', 'productcategory_productclass_product')

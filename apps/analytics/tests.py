@@ -1,15 +1,17 @@
-'''
-tests made with ia to make sure the code is correct and all environment works correctly
-'''
-
-
 import csv
 import io
+import json
+import os
+import tempfile
 from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 import openpyxl
+import pyarrow as pa
+import pyarrow.parquet as pq
 from django.contrib.auth import get_user_model
+from django.core.files.storage import FileSystemStorage
+from django.core.management import call_command
 from django.db.models import Q, Sum
 from django.template.loader import render_to_string
 from django.test import TestCase
@@ -34,6 +36,9 @@ from apps.analytics.services.customer_kpis import (
     CustomerProfileService,
     CustomerKpisExports,
 )
+from apps.analytics.management.commands.benchmark_yearly_sale_exports import run_export_benchmark
+from apps.analytics.tasks import generate_yearly_sale_breakdown_report_task
+from apps.core.models import GeneratedReport
 from apps.customers.models import Customer, CustomerAssignment, CustomerType, CustomerAgreement, CommercialBenefit, AccountsReceivable
 from apps.human_resources.models import BusinessUnit
 from apps.products.models import Product, ProductClass, ProductCategory, Stock
@@ -45,9 +50,9 @@ User = get_user_model()
 
 class YearlySaleBreakdownAggregatesTestCase(TestCase):
     """
-    Test suite validating YearlySaleBreakdownService, YearlySaleBreakdownFilter,
-    and YearlySaleBreakdownExports by comparing system outputs directly against
-    raw database aggregate queries (Sum('net_amount'), Sum('profit')).
+    validates yearly sale breakdown service, filters, and export methods against direct database aggregates.
+    receives test fixtures configured in setuptestdata and verifies expected totals and export outputs.
+    raises assertionerror if service or export outputs diverge from database sums.
     """
 
     @classmethod
@@ -259,10 +264,9 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
     def test_customer_dimension_aggregates_vs_db_raw(self):
         """
-        Validates that filtering by Route A in customer_productclass_product:
-        1. Returns only actively assigned customers (Customer 1).
-        2. Customer 1 shows full historical sales (2024 + 2025), matching direct DB aggregates.
-        3. Excludes Customer 2 (assignment ended) and Customer 3 (assigned to Route B).
+        receives no parameters and verifies customer dimension aggregation under an active route filter.
+        returns none after asserting level 1 totals match direct database sums for active customers only.
+        raises assertionerror if inactive customers leak in or totals differ from database aggregates.
         """
         today = timezone.localdate()
         tx_service = SaleTransactionsService(user=self.user)
@@ -332,8 +336,9 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
     def test_level_children_aggregates_vs_db_raw(self):
         """
-        Validates Level 2 (Product Class) and Level 3 (Product) child breakdowns
-        against raw database aggregates for Customer 1 under Route A.
+        receives no parameters and validates level 2 product class and level 3 product child breakdowns.
+        returns none after asserting child annual totals match direct database aggregates.
+        raises assertionerror if child counts or aggregated values do not match database sums.
         """
         tx_service = SaleTransactionsService(user=self.user)
         base_tx_qs = tx_service.read_transactions_by_allowed_customers()
@@ -405,9 +410,9 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
     def test_emitting_route_dimension_unaffected(self):
         """
-        Validates that other dimensions (e.g. route_productclass_product) remain
-        strictly bounded to the emitting route, NOT customer assignments.
-        Route A should only reflect transactions where route=Route A (Customer 1 in 2025, Customer 2 in 2024).
+        receives no parameters and validates route dimension filtering uses emitting transaction routes.
+        returns none after asserting route annual totals match direct route database aggregates.
+        raises assertionerror if customer assignments alter emitting route transaction totals.
         """
         tx_service = SaleTransactionsService(user=self.user)
         base_tx_qs = tx_service.read_transactions_by_allowed_routes()
@@ -454,8 +459,9 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
     def test_business_unit_and_region_filters_vs_db_raw(self):
         """
-        Validates filtering by BusinessUnit and Region in customer_productclass_product
-        against direct database aggregates of customers assigned to routes in those units.
+        receives no parameters and validates business unit and region filters on customer dimension queries.
+        returns none after asserting service totals match active assigned customer database aggregates.
+        raises assertionerror if filtered customer sets or net totals diverge from database sums.
         """
         today = timezone.localdate()
         tx_service = SaleTransactionsService(user=self.user)
@@ -514,9 +520,9 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
     def test_csv_export_aggregates_and_route_assignment(self):
         """
-        Validates CSV export generated by YearlySaleBreakdownExports:
-        1. Net sales match direct DB aggregates.
-        2. 'ID Ruta Asignada' and 'Ruta Asignada' display the current active assignment (Route A).
+        receives no parameters and validates csv export headers, active route columns, and customer rows.
+        returns none after asserting exported route assignment fields reflect active customer assignments.
+        raises assertionerror if expected headers are missing or assignment values do not match.
         """
         tx_service = SaleTransactionsService(user=self.user)
         base_tx_qs = tx_service.read_transactions_by_allowed_customers()
@@ -565,8 +571,9 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
     def test_month_filter_aggregates_vs_db_raw(self):
         """
-        Validates that filtering by specific months (e.g. March = '3')
-        yields totals matching direct DB aggregates for those months only.
+        receives no parameters and validates month filtering restricts annual breakdown totals to selected months.
+        returns none after asserting march totals match database sums and unmatched years are excluded.
+        raises assertionerror if filtered totals or included years differ from database results.
         """
         tx_service = SaleTransactionsService(user=self.user)
         base_tx_qs = tx_service.read_transactions_by_allowed_customers()
@@ -609,9 +616,9 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
     def test_seller_export_aggregates_vs_db_raw(self):
         """
-        Validates CSV export when is_seller=True:
-        1. Ensures 'Margen <year>' header contains qualitative classification label for sellers.
-        2. Net sales in columns match direct DB aggregates.
+        receives no parameters and validates seller mode csv export replaces numeric margin columns with qualitative labels.
+        returns none after asserting seller headers, net sums, and qualitative margin classifications.
+        raises assertionerror if numeric margin columns appear or exported net totals fail to match database sums.
         """
         tx_service = SaleTransactionsService(user=self.user)
         base_tx_qs = tx_service.read_transactions_by_allowed_customers()
@@ -662,12 +669,9 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
     def test_productclass_customer_product_dimension_aggregates_vs_db_raw(self):
         """
-        Validates productclass_customer_product dimension when filtering by Route A:
-        1. Only considers actively assigned customers (Customer 1).
-        2. Level 1 (ProductClass) totals reflect Customer 1's historical consumption across all years.
-        3. Customer 2's sales (no longer assigned to Route A) are NOT included.
-        4. Level 2 (Customer) only displays actively assigned customers.
-        5. Compares all values directly against raw DB aggregates.
+        receives no parameters and validates product class customer product hierarchy under active route filtering.
+        returns none after asserting level 1, level 2, and level 3 totals exclude inactive assignments.
+        raises assertionerror if excluded customers appear or totals diverge from database aggregates.
         """
         today = timezone.localdate()
         tx_service = SaleTransactionsService(user=self.user)
@@ -753,9 +757,9 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
     def test_productclass_customer_product_csv_export(self):
         """
-        Validates CSV export for productclass_customer_product dimension:
-        1. Ensures assigned route columns correspond to active customer assignment.
-        2. Customer 2 is excluded because it is no longer assigned to Route A.
+        receives no parameters and validates csv export output for the product class customer product dimension.
+        returns none after asserting active assignment headers and customer filtering in exported rows.
+        raises assertionerror if headers are missing or inactive customer rows are exported.
         """
         tx_service = SaleTransactionsService(user=self.user)
         base_tx_qs = tx_service.read_transactions_by_allowed_customers()
@@ -800,11 +804,9 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
     def test_product_customer_dimension_aggregates_vs_db_raw(self):
         """
-        Validates product_customer dimension (Producto -> Cliente) when filtering by Route A:
-        1. Level 1 (Product) only reflects active customers of Route A (Customer 1).
-        2. Paracetamol excludes Customer 2's sales (ended assignment).
-        3. Level 2 (Customer) only shows Customer 1 with its full consumption.
-        4. CSV export correctly reports active route assignment.
+        receives no parameters and validates product customer breakdown hierarchy and csv export under route filtering.
+        returns none after asserting active customer filtering across service items, children, and csv rows.
+        raises assertionerror if totals or exported active route columns differ from database records.
         """
         today = timezone.localdate()
         tx_service = SaleTransactionsService(user=self.user)
@@ -883,12 +885,341 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
             self.assertEqual(row[idx_cid], self.customer_1.id)
             self.assertEqual(row[idx_rid], self.route_a.id)
 
+    def test_build_export_dataset_types_and_empty_csv(self):
+        """
+        receives no parameters and verifies shared export dataset column types and empty csv behavior.
+        returns none after asserting schema alignment and header only output on empty querysets.
+        raises assertionerror if column type markers mismatch headers or empty exports fail.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        base_tx_qs = tx_service.read_transactions_by_allowed_customers()
+        service = YearlySaleBreakdownService(
+            queryset=base_tx_qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+        headers, rows, column_types = exporter._build_export_dataset(is_seller=False)
+        self.assertEqual(len(headers), len(column_types))
+        self.assertTrue(len(rows) > 0)
+        for row in rows:
+            self.assertEqual(len(row), len(headers))
+            for val, col_type in zip(row, column_types):
+                if col_type == 'float':
+                    self.assertIsInstance(val, float)
+                else:
+                    self.assertIsInstance(val, str)
+
+        empty_service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        empty_exporter = YearlySaleBreakdownExports(breakdown_service=empty_service)
+        empty_headers, empty_rows, empty_types = empty_exporter._build_export_dataset(is_seller=False)
+        self.assertEqual(len(empty_headers), len(empty_types))
+        self.assertEqual(empty_rows, [])
+        empty_csv = empty_exporter.export_yearly_sale_breakdown_csv(is_seller=False)
+        parsed = list(csv.reader(io.StringIO(empty_csv.getvalue().decode('utf-8-sig'))))
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0], empty_headers)
+
+    def test_json_export_aggregates_seller_and_empty(self):
+        """
+        receives no parameters and validates json export records against database sums and seller visibility rules.
+        returns none after asserting valid json parsing, active route assignment values, and empty queryset output.
+        raises assertionerror if exported json totals or column keys diverge from expected values.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        base_tx_qs = tx_service.read_transactions_by_allowed_customers()
+        filter_set = YearlySaleBreakdownFilter(
+            data={'dimension': 'customer_productclass_product', 'route': [self.route_a.id]},
+            queryset=base_tx_qs,
+        )
+        self.assertTrue(filter_set.is_valid(), filter_set.errors)
+        service = YearlySaleBreakdownService(
+            queryset=filter_set.qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data=filter_set.form.cleaned_data,
+        )
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+
+        json_buffer = exporter.export_yearly_sale_breakdown_json(is_seller=False)
+        records = json.loads(json_buffer.getvalue().decode('utf-8'))
+        self.assertTrue(len(records) > 0)
+        db_2024 = SaleTransaction.objects.filter(
+            customer=self.customer_1,
+            sale_date__year=2024,
+        ).aggregate(net=Sum('net_amount'))
+        self.assertAlmostEqual(
+            sum(r['Venta Neta 2024'] for r in records),
+            float(db_2024['net']),
+            places=2,
+        )
+        for rec in records:
+            self.assertEqual(rec['ID Cliente'], self.customer_1.id)
+            self.assertEqual(rec['ID Ruta Asignada'], self.route_a.id)
+            self.assertIn('Margen % 2024', rec)
+
+        seller_buffer = exporter.export_yearly_sale_breakdown_json(is_seller=True)
+        seller_records = json.loads(seller_buffer.getvalue().decode('utf-8'))
+        for rec in seller_records:
+            self.assertIn('Margen 2024', rec)
+            self.assertNotIn('Margen % 2024', rec)
+
+        empty_service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        empty_exporter = YearlySaleBreakdownExports(breakdown_service=empty_service)
+        empty_records = json.loads(
+            empty_exporter.export_yearly_sale_breakdown_json(is_seller=False).getvalue().decode('utf-8')
+        )
+        self.assertEqual(empty_records, [])
+
+    def test_parquet_export_schema_aggregates_seller_and_empty(self):
+        """
+        receives no parameters and validates apache parquet export schema, columnar projection, and aggregates.
+        returns none after asserting arrow column types, database sum parity, seller mode, and empty tables.
+        raises assertionerror if parquet bytes fail parsing or exported sums diverge from database values.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        base_tx_qs = tx_service.read_transactions_by_allowed_customers()
+        filter_set = YearlySaleBreakdownFilter(
+            data={'dimension': 'customer_productclass_product', 'route': [self.route_a.id]},
+            queryset=base_tx_qs,
+        )
+        self.assertTrue(filter_set.is_valid(), filter_set.errors)
+        service = YearlySaleBreakdownService(
+            queryset=filter_set.qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data=filter_set.form.cleaned_data,
+        )
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+
+        parquet_buffer = exporter.export_yearly_sale_breakdown_parquet(is_seller=False)
+        table = pq.read_table(parquet_buffer)
+        self.assertTrue(table.num_rows > 0)
+        self.assertEqual(table.schema.field('ID Cliente').type, pa.string())
+        self.assertEqual(table.schema.field('Venta Neta 2024').type, pa.float64())
+        self.assertEqual(table.schema.field('Margen % 2024').type, pa.float64())
+
+        parquet_buffer.seek(0)
+        projected = pq.read_table(parquet_buffer, columns=['ID Cliente', 'ID Ruta Asignada', 'Venta Neta 2024'])
+        db_2024 = SaleTransaction.objects.filter(
+            customer=self.customer_1,
+            sale_date__year=2024,
+        ).aggregate(net=Sum('net_amount'))
+        self.assertAlmostEqual(
+            sum(projected['Venta Neta 2024'].to_pylist()),
+            float(db_2024['net']),
+            places=2,
+        )
+        self.assertTrue(all(cid == self.customer_1.id for cid in projected['ID Cliente'].to_pylist()))
+        self.assertTrue(all(rid == self.route_a.id for rid in projected['ID Ruta Asignada'].to_pylist()))
+
+        seller_buffer = exporter.export_yearly_sale_breakdown_parquet(is_seller=True)
+        seller_table = pq.read_table(seller_buffer)
+        self.assertIn('Margen 2024', seller_table.column_names)
+        self.assertNotIn('Margen % 2024', seller_table.column_names)
+        self.assertEqual(seller_table.schema.field('Margen 2024').type, pa.string())
+
+        empty_service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        empty_exporter = YearlySaleBreakdownExports(breakdown_service=empty_service)
+        empty_table = pq.read_table(empty_exporter.export_yearly_sale_breakdown_parquet(is_seller=False))
+        self.assertEqual(empty_table.num_rows, 0)
+        self.assertIn('ID Cliente', empty_table.column_names)
+
+    @patch('apps.analytics.exports.async_task')
+    def test_yearly_sale_breakdown_export_view_formats(self, mock_async_task):
+        """
+        receives a mocked async_task callable and tests csv, json, parquet, and invalid fallback responses on the export view.
+        returns none after verifying content types, filenames, parsed payloads, and queued generated report metadata.
+        raises assertionerror if any format response headers, payloads, or background persistence arguments fail.
+        """
+        self.client.force_login(self.user)
+        export_url = reverse('analytics:yearly_sale_breakdown_export_view')
+
+        cases = [
+            ('csv', 'text/csv; charset=utf-8', '.csv', 'CSV'),
+            ('json', 'application/json; charset=utf-8', '.json', 'JSON'),
+            ('parquet', 'application/vnd.apache.parquet', '.parquet', 'PARQUET'),
+            ('invalid_fmt', 'text/csv; charset=utf-8', '.csv', 'CSV'),
+        ]
+
+        for fmt_param, expected_ct, expected_ext, expected_label in cases:
+            mock_async_task.reset_mock()
+            response = self.client.get(export_url, {
+                'dimension': 'customer_productclass_product',
+                'route': [self.route_a.id],
+                'export_format': fmt_param,
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response['Content-Type'], expected_ct)
+            self.assertIn(expected_ext, response['Content-Disposition'])
+
+            if expected_ext == '.csv':
+                rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'))))
+                self.assertGreater(len(rows), 1)
+            elif expected_ext == '.json':
+                records = json.loads(response.content.decode('utf-8'))
+                self.assertGreater(len(records), 0)
+                self.assertTrue(all(r['ID Cliente'] == self.customer_1.id for r in records))
+            elif expected_ext == '.parquet':
+                table = pq.read_table(io.BytesIO(response.content))
+                self.assertGreater(table.num_rows, 0)
+                self.assertIn('Venta Neta 2024', table.column_names)
+
+            self.assertTrue(mock_async_task.called)
+            task_name, report_id, temp_path, filename = mock_async_task.call_args[0]
+            self.assertEqual(task_name, 'apps.core.tasks.save_generated_report_file_task')
+            self.assertTrue(filename.endswith(expected_ext))
+            report = GeneratedReport.objects.get(id=report_id)
+            self.assertIn(f'({expected_label})', report.title)
+            self.assertEqual(report.filters.get('export_format'), expected_ext.lstrip('.'))
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+    def test_yearly_sale_breakdown_view_strips_export_format_from_query_string(self):
+        """
+        receives no parameters and verifies yearly sale breakdown view strips export_format from query_string.
+        returns none after asserting filter parameters remain while export_format and page are removed.
+        raises assertionerror if export_format leaks into context query_string.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_view')
+        response = self.client.get(url, {
+            'dimension': 'customer_productclass_product',
+            'route': [self.route_a.id],
+            'page': '2',
+            'export_format': 'parquet',
+        })
+        self.assertEqual(response.status_code, 200)
+        query_string = response.context['query_string']
+        self.assertIn(f'route={self.route_a.id}', query_string)
+        self.assertNotIn('export_format', query_string)
+        self.assertNotIn('page=', query_string)
+
+    def test_generate_yearly_sale_breakdown_report_task_formats(self):
+        """
+        receives no parameters and verifies background report generation task persists csv, json, and parquet files.
+        returns none after asserting completed report statuses, matching extensions, and valid file contents.
+        raises assertionerror if saved report extensions, sizes, or parsed contents fail expectations.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            local_storage = FileSystemStorage(location=tmp_dir)
+            with patch.object(GeneratedReport._meta.get_field('file'), 'storage', local_storage):
+                for fmt in ('csv', 'json', 'parquet'):
+                    report = GeneratedReport.objects.create(
+                        user=self.user,
+                        title=f'Test {fmt}',
+                        module_name='yearly_sale_breakdown',
+                    )
+                    ok = generate_yearly_sale_breakdown_report_task(
+                        user_id=self.user.id,
+                        req_data={'dimension': 'customer_productclass_product'},
+                        cleaned_data={},
+                        report_id=report.id,
+                        export_format=fmt,
+                    )
+                    self.assertTrue(ok)
+                    report.refresh_from_db()
+                    self.assertEqual(report.status, GeneratedReport.Status.COMPLETED)
+                    self.assertTrue(report.file.name.endswith(f'.{fmt}'))
+                    self.assertGreater(report.file_size, 0)
+                    with report.file.open('rb') as saved_file:
+                        data = saved_file.read()
+                    if fmt == 'csv':
+                        self.assertGreater(len(list(csv.reader(io.StringIO(data.decode('utf-8-sig'))))), 1)
+                    elif fmt == 'json':
+                        self.assertGreater(len(json.loads(data.decode('utf-8'))), 0)
+                    elif fmt == 'parquet':
+                        self.assertGreater(pq.read_table(io.BytesIO(data)).num_rows, 0)
+
+    def test_yearly_sale_breakdown_template_renders_format_export_links(self):
+        """
+        receives no parameters and verifies yearly sale breakdown template renders parquet, json, and csv links.
+        returns none after asserting all three export links preserve active query filter parameters.
+        raises assertionerror if any format export link is missing or omits active filter parameters.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_view')
+        response = self.client.get(url, {
+            'dimension': 'customer_productclass_product',
+            'route': [self.route_a.id],
+        })
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode('utf-8')
+        export_path = reverse('analytics:yearly_sale_breakdown_export_view')
+        for fmt in ('parquet', 'json', 'csv'):
+            self.assertIn(f'{export_path}?export_format={fmt}&', html)
+            self.assertIn(f'route={self.route_a.id}', html)
+
+    def test_benchmark_yearly_sale_exports_command_and_metrics(self):
+        """
+        receives no parameters and verifies the export benchmark helper and management command across formats.
+        returns none after asserting cross-format numeric parity, smaller parquet storage, and faster columnar reads.
+        raises assertionerror if totals differ across formats or parquet fails storage and projection benchmarks.
+        """
+        db_results = run_export_benchmark(
+            dimension='customer_productclass_product',
+            csv_partitions=2,
+            repeat=2,
+            synthetic_rows=0,
+        )
+        self.assertGreater(db_results['row_count'], 0)
+        db_parity = db_results['totals_parity']
+        self.assertAlmostEqual(db_parity['parquet'], db_parity['csv'], places=2)
+        self.assertAlmostEqual(db_parity['parquet'], db_parity['multi_csv'], places=2)
+        self.assertAlmostEqual(db_parity['parquet'], db_parity['json'], places=2)
+
+        vol_results = run_export_benchmark(
+            dimension='customer_productclass_product',
+            csv_partitions=4,
+            repeat=3,
+            synthetic_rows=2000,
+        )
+        self.assertEqual(vol_results['row_count'], 2000)
+        self.assertLess(vol_results['parquet_bytes'], vol_results['csv_bytes'])
+        self.assertLess(vol_results['parquet_bytes'], vol_results['json_bytes'])
+        self.assertLess(vol_results['parquet_proj_ms'], vol_results['multi_csv_proj_ms'])
+        self.assertLess(vol_results['parquet_proj_ms'], vol_results['json_proj_ms'])
+
+        vol_parity = vol_results['totals_parity']
+        self.assertAlmostEqual(vol_parity['parquet'], vol_parity['csv'], places=2)
+        self.assertAlmostEqual(vol_parity['parquet'], vol_parity['multi_csv'], places=2)
+        self.assertAlmostEqual(vol_parity['parquet'], vol_parity['json'], places=2)
+
+        out = io.StringIO()
+        call_command(
+            'benchmark_yearly_sale_exports',
+            synthetic_rows=500,
+            csv_partitions=4,
+            repeat=2,
+            stdout=out,
+        )
+        output_text = out.getvalue()
+        self.assertIn('Apache Parquet', output_text)
+        self.assertIn('Multi-CSV', output_text)
+        self.assertIn('Storage savings vs CSV', output_text)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
-    test suite verifying that CustomerKpisService and CustomerProfileService
-    dynamically calculate active customer agreements independent of filters,
-    and verify template and export output.
+    validates active customer agreements calculations across customer kpis services, templates, and exports.
+    receives test fixtures created in setuptestdata and checks agreement counts independent of date filters.
+    raises assertionerror if active agreement counts or rendered outputs fail expectations.
     """
 
     @classmethod
@@ -1123,7 +1454,7 @@ class StockBreakdownTestCase(TestCase):
     def test_level_1_items_and_totals(self):
         service = StockBreakdownService(queryset=Stock.objects.all())
         l1_qs = service.get_level_1_queryset()
-        self.assertEqual(l1_qs.count(), 1)  # Only CAT1 has stock in default warehouses
+        self.assertEqual(l1_qs.count(), 1)
 
         top_ids = [i[service.l1_id_field] for i in l1_qs]
         items = service.get_level_1_items(top_ids)
@@ -1133,13 +1464,11 @@ class StockBreakdownTestCase(TestCase):
 
     def test_level_children(self):
         service = StockBreakdownService(queryset=Stock.objects.all())
-        # Level 2 (classes) under CAT1
         l2_items = service.get_level_children(target_level=2, parent_filters={'l1_id': 'CAT1'})
         self.assertEqual(len(l2_items), 1)
         self.assertEqual(l2_items[0]['id'], 'CLS1')
         self.assertEqual(l2_items[0]['total_overall'], 170.0)
 
-        # Level 3 (products) under CLS1
         l3_items = service.get_level_children(target_level=3, parent_filters={'l1_id': 'CAT1', 'l2_id': 'CLS1'})
         self.assertEqual(len(l3_items), 2)
         p1_item = next(i for i in l3_items if i['id'] == 'P1')
@@ -1147,7 +1476,6 @@ class StockBreakdownTestCase(TestCase):
         self.assertTrue(p1_item['has_children'])
         self.assertTrue(p1_item['is_product'])
 
-        # Level 4 (lots) under P1
         l4_items = service.get_level_children(target_level=4, parent_filters={'l1_id': 'CAT1', 'l2_id': 'CLS1', 'l3_id': 'P1'})
         self.assertEqual(len(l4_items), 2)
         lot_numbers = [item['lot_number'] for item in l4_items]
@@ -1178,7 +1506,6 @@ class StockBreakdownTestCase(TestCase):
         wb = openpyxl.load_workbook(buf)
         self.assertIn("Existencias por Almacén", wb.sheetnames)
         ws = wb["Existencias por Almacén"]
-        # Verify lot rows are written
         found_lot = any("Lote:" in str(cell.value) for row in ws.iter_rows() for cell in row)
         self.assertTrue(found_lot)
 
@@ -1187,17 +1514,13 @@ class StockBreakdownTestCase(TestCase):
         today = timezone.localdate()
         m0_start = today.replace(day=1)
 
-        # Create additional test products with specific expiration dates
         prod_neg = Product.objects.create(id='P_NEG', name='Prod Negativo', product_class=self.class1)
         prod_zero = Product.objects.create(id='P_ZERO', name='Prod Cero', product_class=self.class1)
         prod_exp = Product.objects.create(id='P_EXP', name='Prod Expirando', product_class=self.class1)
 
-        # Negative stock should be counted as having stock
         Stock.objects.create(product=prod_neg, warehouse=self.wh_main, quantity=Decimal('-5.00'), lot_number='L_NEG')
-        # Zero stock should NOT be counted as having stock
         Stock.objects.create(product=prod_zero, warehouse=self.wh_main, quantity=Decimal('0.00'), lot_number='L_ZERO')
 
-        # Expired (<= today, in previous month)
         Stock.objects.create(
             product=prod_exp,
             warehouse=self.wh_main,
@@ -1205,7 +1528,6 @@ class StockBreakdownTestCase(TestCase):
             lot_number='L_EXPIRED',
             expiration_date=m0_start - timedelta(days=5)
         )
-        # Expires in 0-2 months (month 0 or 1)
         Stock.objects.create(
             product=prod_exp,
             warehouse=self.wh_sec,
@@ -1213,7 +1535,6 @@ class StockBreakdownTestCase(TestCase):
             lot_number='L_M01',
             expiration_date=m0_start + relativedelta(days=12)
         )
-        # Expires in 3-4 months (month 2 or 3)
         Stock.objects.create(
             product=prod_exp,
             warehouse=self.wh_main,
@@ -1221,7 +1542,6 @@ class StockBreakdownTestCase(TestCase):
             lot_number='L_M23',
             expiration_date=m0_start + relativedelta(months=2, days=5)
         )
-        # Expires in 5-6 months (month 4 or 5)
         Stock.objects.create(
             product=prod_exp,
             warehouse=self.wh_main,
@@ -1229,7 +1549,6 @@ class StockBreakdownTestCase(TestCase):
             lot_number='L_M45',
             expiration_date=m0_start + relativedelta(months=4, days=5)
         )
-        # Expires +6 months (month 6+)
         Stock.objects.create(
             product=prod_exp,
             warehouse=self.wh_main,
@@ -1241,15 +1560,10 @@ class StockBreakdownTestCase(TestCase):
         service = StockBreakdownService(queryset=Stock.objects.all())
         kpis = service.get_kpis()
 
-        # Prod1 (150), Prod2 (20), Prod_neg (-5), Prod_exp (130) -> 4 products with stock != 0. Prod_zero is excluded.
         self.assertEqual(kpis['products_with_stock'], 4)
-        # Total stock = 100 + 50 + 20 - 5 + 0 + 10 + 15 + 25 + 35 + 45 = 295.00
         self.assertEqual(kpis['total_stock'], 295.0)
-        # Expired units <= today = 10.0
         self.assertEqual(kpis['expired_units'], 10.0)
-        # Expired products = 1 (prod_exp)
         self.assertEqual(kpis['expired_products'], 1)
-        # Expiration buckets
         self.assertEqual(kpis['expires_0_2_months'], 15.0)
         self.assertEqual(kpis['expires_3_4_months'], 25.0)
         self.assertEqual(kpis['expires_5_6_months'], 35.0)
@@ -1263,7 +1577,6 @@ class StockBreakdownTestCase(TestCase):
         self.assertIn('kpis', response.context)
         self.assertGreater(response.context['kpis']['total_stock'], 0)
 
-        # Lazy load children at level 4 (lots)
         child_url = reverse('analytics:stock_breakdown_children_view')
         child_resp = self.client.get(child_url, {
             'level': 4,
@@ -1282,7 +1595,6 @@ class StockBreakdownTestCase(TestCase):
         today = timezone.localdate()
         m0_start = today.replace(day=1)
 
-        # Create distinct test stocks
         prod = Product.objects.create(id='P_FLT', name='Prod Filtro', product_class=self.class1)
         s_exp = Stock.objects.create(
             product=prod, warehouse=self.wh_main, quantity=Decimal('10.00'), lot_number='L_EXP',
@@ -1305,7 +1617,6 @@ class StockBreakdownTestCase(TestCase):
             expiration_date=m0_start + relativedelta(months=7, days=15)
         )
 
-        # 1. Test expiration_status='expired'
         f_expired = StockBreakdownFilter({'expiration_status': 'expired'}, queryset=Stock.objects.all())
         self.assertTrue(f_expired.is_valid())
         expired_pks = set(f_expired.qs.values_list('pk', flat=True))
@@ -1313,7 +1624,6 @@ class StockBreakdownTestCase(TestCase):
         self.assertNotIn(s_b1.pk, expired_pks)
         self.assertNotIn(s_b4.pk, expired_pks)
 
-        # 2. Test expiration_status='not_expired'
         f_not_expired = StockBreakdownFilter({'expiration_status': 'not_expired'}, queryset=Stock.objects.all())
         self.assertTrue(f_not_expired.is_valid())
         not_expired_pks = set(f_not_expired.qs.values_list('pk', flat=True))
@@ -1321,7 +1631,6 @@ class StockBreakdownTestCase(TestCase):
         self.assertIn(s_b1.pk, not_expired_pks)
         self.assertIn(s_b4.pk, not_expired_pks)
 
-        # 3. Test expiration_buckets
         f_b1 = StockBreakdownFilter({'expiration_buckets': ['0_2']}, queryset=Stock.objects.all())
         self.assertTrue(f_b1.is_valid())
         b1_pks = set(f_b1.qs.values_list('pk', flat=True))
@@ -1336,7 +1645,6 @@ class StockBreakdownTestCase(TestCase):
         self.assertNotIn(s_b1.pk, multi_pks)
         self.assertNotIn(s_b4.pk, multi_pks)
 
-        # 4. Test date range
         f_range = StockBreakdownFilter({
             'expiration_date_from': (m0_start + relativedelta(months=2)).strftime('%Y-%m-%d'),
             'expiration_date_to': (m0_start + relativedelta(months=3)).strftime('%Y-%m-%d'),
@@ -1347,7 +1655,6 @@ class StockBreakdownTestCase(TestCase):
         self.assertNotIn(s_b1.pk, range_pks)
         self.assertNotIn(s_b3.pk, range_pks)
 
-        # 5. Integration with client GET view
         self.client.force_login(self.user)
         resp = self.client.get(reverse('analytics:stock_breakdown_view'), {
             'expiration_status': 'expired'
@@ -1358,8 +1665,9 @@ class StockBreakdownTestCase(TestCase):
 
 class CustomerKpisMonthlyGrowthFilterTestCase(TestCase):
     """
-    Validates current-month vs previous-month percentage growth filtering
-    across CustomerKpisFilter, CustomerKpisService, CustomerKpisExports, and views.
+    validates monthly percentage growth filtering across customer kpis filters, services, exports, and views.
+    receives test fixtures from setuptestdata and asserts expected filtered customer subsets and outputs.
+    raises assertionerror if growth bounds or rendered views deviate from expected values.
     """
 
     @classmethod

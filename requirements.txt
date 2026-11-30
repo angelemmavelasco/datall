@@ -21,5 +21,6 @@ uvicorn
 whitenoise[brotli]
 pandas
 openpyxl
+pyarrow
 django-q2==1.11.0
 redis==5.2.1
