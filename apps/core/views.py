@@ -537,6 +537,10 @@ def report_download_view(request, pk: int):
     content_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     if filename.endswith('.csv'):
         content_type = 'text/csv'
+    elif filename.endswith('.json'):
+        content_type = 'application/json'
+    elif filename.endswith('.parquet'):
+        content_type = 'application/vnd.apache.parquet'
     elif filename.endswith('.pdf'):
         content_type = 'application/pdf'
     elif filename.endswith('.txt'):
