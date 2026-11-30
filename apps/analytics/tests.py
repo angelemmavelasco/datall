@@ -875,6 +875,47 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
             self.assertEqual(row[idx_cid], self.customer_1.id)
             self.assertEqual(row[idx_rid], self.route_a.id)
 
+    def test_build_export_dataset_types_and_empty_csv(self):
+        """
+        receives no parameters and verifies shared export dataset column types and empty csv behavior.
+        returns none after asserting schema alignment and header only output on empty querysets.
+        raises assertionerror if column type markers mismatch headers or empty exports fail.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        base_tx_qs = tx_service.read_transactions_by_allowed_customers()
+        service = YearlySaleBreakdownService(
+            queryset=base_tx_qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+        headers, rows, column_types = exporter._build_export_dataset(is_seller=False)
+        self.assertEqual(len(headers), len(column_types))
+        self.assertTrue(len(rows) > 0)
+        for row in rows:
+            self.assertEqual(len(row), len(headers))
+            for val, col_type in zip(row, column_types):
+                if col_type == 'float':
+                    self.assertIsInstance(val, float)
+                else:
+                    self.assertIsInstance(val, str)
+
+        empty_service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        empty_exporter = YearlySaleBreakdownExports(breakdown_service=empty_service)
+        empty_headers, empty_rows, empty_types = empty_exporter._build_export_dataset(is_seller=False)
+        self.assertEqual(len(empty_headers), len(empty_types))
+        self.assertEqual(empty_rows, [])
+        empty_csv = empty_exporter.export_yearly_sale_breakdown_csv(is_seller=False)
+        parsed = list(csv.reader(io.StringIO(empty_csv.getvalue().decode('utf-8-sig'))))
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0], empty_headers)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """

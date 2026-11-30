@@ -922,11 +922,13 @@ class YearlySaleBreakdownService:
 class YearlySaleBreakdownExports:
     breakdown_service: YearlySaleBreakdownService
 
-    def export_yearly_sale_breakdown_csv(self, is_seller: bool = False) -> io.BytesIO:
+    def _build_export_dataset(
+        self, is_seller: bool = False
+    ) -> tuple[list[str], list[list[Any]], list[str]]:
         """
-        receives a boolean indicating whether seller margin labels replace numeric margin percentages.
-        returns a rewound bytesio buffer containing the utf-8-sig csv export for the active breakdown.
-        raises databaseerror or unicodeencodeerror if queryset evaluation or csv encoding fails.
+        receives a boolean indicating whether seller margin rules apply to the export columns.
+        returns a tuple with column headers, ordered flat data rows, and column type markers.
+        raises databaseerror or keyerror if queryset aggregation or dimension lookup fails.
         """
         config = self.breakdown_service.dimension_config
         depth = config['depth']
@@ -988,7 +990,7 @@ class YearlySaleBreakdownExports:
                         r_name = assign.get('route__name') or ''
                         bu_name = assign.get('route__business_unit__name') or ''
                         customer_assignment_map[cid] = {
-                            'route_id': r_id,
+                            'route_id': str(r_id),
                             'route_name': r_name.strip(),
                             'business_unit': bu_name.strip(),
                         }
@@ -996,6 +998,7 @@ class YearlySaleBreakdownExports:
                 names_map[i] = {}
 
         headers: list[str] = []
+        column_types: list[str] = []
         for i in range(1, depth + 1):
             model = config[f'l{i}_model']
             label = config[f'l{i}_label']
@@ -1007,27 +1010,28 @@ class YearlySaleBreakdownExports:
                     'Ruta Asignada',
                     'Gerencia de Ruta',
                 ])
+                column_types.extend(['string', 'string', 'string', 'string', 'string'])
             elif model == BusinessUnit:
                 headers.append(label)
+                column_types.append('string')
             else:
                 headers.extend([f'ID {label}', label])
+                column_types.extend(['string', 'string'])
 
         for y in years:
             headers.append(f'Venta Neta {y}')
             headers.append(f'Crecimiento % {y}')
+            column_types.extend(['float', 'float'])
             if is_seller:
                 headers.append(f'Margen {y}')
+                column_types.append('string')
             else:
                 headers.append(f'Margen % {y}')
                 headers.append(f'Clasificación Margen {y}')
+                column_types.extend(['float', 'string'])
 
         sorted_combos = sorted(combos.items(), key=lambda x: combo_total_net[x[0]], reverse=True)
-
-        buffer = io.BytesIO()
-        buffer.write(b'\xef\xbb\xbf')
-        text_wrapper = io.TextIOWrapper(buffer, encoding='utf-8', newline='')
-        writer = csv.writer(text_wrapper)
-        writer.writerow(headers)
+        rows: list[list[Any]] = []
 
         for combo_key, totals in sorted_combos:
             row_data: list[Any] = []
@@ -1084,7 +1088,24 @@ class YearlySaleBreakdownExports:
 
                 prev_net = net
 
-            writer.writerow(row_data)
+            rows.append(row_data)
+
+        return headers, rows, column_types
+
+    def export_yearly_sale_breakdown_csv(self, is_seller: bool = False) -> io.BytesIO:
+        """
+        receives a boolean indicating whether seller margin labels replace numeric margin percentages.
+        returns a rewound bytesio buffer containing the utf-8-sig csv export for the active breakdown.
+        raises databaseerror or unicodeencodeerror if queryset evaluation or csv encoding fails.
+        """
+        headers, rows, _ = self._build_export_dataset(is_seller=is_seller)
+
+        buffer = io.BytesIO()
+        buffer.write(b'\xef\xbb\xbf')
+        text_wrapper = io.TextIOWrapper(buffer, encoding='utf-8', newline='')
+        writer = csv.writer(text_wrapper)
+        writer.writerow(headers)
+        writer.writerows(rows)
 
         text_wrapper.flush()
         text_wrapper.detach()
