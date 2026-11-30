@@ -1,7 +1,6 @@
 {% load widget_tweaks %}
 
 <form method="GET" class="flex flex-col gap-4" id="params_filters">
-    <!-- Dimensión de visualización -->
     <div class="flex flex-col gap-1 filter-group">
         <label class="text-title text-xs font-medium">{{ filter.form.dimension.label }}</label>
         <div class="border border-border rounded bg-page p-1 flex flex-col gap-2 max-h-48">
@@ -17,7 +16,6 @@
         </div>
     </div>
 
-    <!-- Año -->
     <div class="flex flex-col gap-1 filter-group">
         <label class="text-title text-xs font-medium">{{ filter.form.year.label }}</label>
         <div class="border border-border rounded bg-page p-1 flex flex-col gap-2 max-h-48">
@@ -37,7 +35,6 @@
         </div>
     </div>
 
-    <!-- Meses a comparar -->
     <div class="flex flex-col gap-1 filter-group">
         <label class="text-title text-xs font-medium">{{ filter.form.months.label }}</label>
         <div class="border border-border rounded bg-page p-1 flex flex-col gap-2 max-h-48">
@@ -57,7 +54,6 @@
         </div>
     </div>
 
-    <!-- Región -->
     <div class="flex flex-col gap-1 filter-group">
         <label class="text-title text-xs font-medium">{{ filter.form.region.label }}</label>
         <div class="border border-border rounded bg-page p-1 flex flex-col gap-2 max-h-48">
@@ -77,7 +73,6 @@
         </div>
     </div>
 
-    <!-- Gerencia -->
     <div class="flex flex-col gap-1 filter-group">
         <label class="text-title text-xs font-medium">{{ filter.form.business_unit.label }}</label>
         <div class="border border-border rounded bg-page p-1 flex flex-col gap-2 max-h-48">
@@ -97,7 +92,6 @@
         </div>
     </div>
 
-    <!-- Ruta -->
     <div class="flex flex-col gap-1 filter-group">
         <label class="text-title text-xs font-medium">{{ filter.form.route.label }}</label>
         <div class="border border-border rounded bg-page p-1 flex flex-col gap-2 max-h-48">
@@ -117,7 +111,6 @@
         </div>
     </div>
 
-    <!-- Categoría de producto -->
     <div class="flex flex-col gap-1 filter-group">
         <label class="text-title text-xs font-medium">{{ filter.form.product_category.label }}</label>
         <div class="border border-border rounded bg-page p-1 flex flex-col gap-2 max-h-48">
@@ -137,7 +130,6 @@
         </div>
     </div>
 
-    <!-- Clase de producto -->
     <div class="flex flex-col gap-1 filter-group">
         <label class="text-title text-xs font-medium">{{ filter.form.product_class.label }}</label>
         <div class="border border-border rounded bg-page p-1 flex flex-col gap-2 max-h-48">
@@ -227,7 +219,6 @@
                         }
                     });
 
-                    // Initial state
                     updateSelectAllState();
                 }
             });
