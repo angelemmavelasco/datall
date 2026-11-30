@@ -1086,6 +1086,26 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
             if os.path.exists(temp_path):
                 os.remove(temp_path)
 
+    def test_yearly_sale_breakdown_view_strips_export_format_from_query_string(self):
+        """
+        receives no parameters and verifies yearly sale breakdown view strips export_format from query_string.
+        returns none after asserting filter parameters remain while export_format and page are removed.
+        raises assertionerror if export_format leaks into context query_string.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_view')
+        response = self.client.get(url, {
+            'dimension': 'customer_productclass_product',
+            'route': [self.route_a.id],
+            'page': '2',
+            'export_format': 'parquet',
+        })
+        self.assertEqual(response.status_code, 200)
+        query_string = response.context['query_string']
+        self.assertIn(f'route={self.route_a.id}', query_string)
+        self.assertNotIn('export_format', query_string)
+        self.assertNotIn('page=', query_string)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """

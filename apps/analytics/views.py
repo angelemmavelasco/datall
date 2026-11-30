@@ -609,8 +609,9 @@ def yearly_sale_breakdown_view(request):
     items = breakdown_service.get_level_1_items(top_l1_ids)
 
     query_dict = req_data.copy()
-    if 'page' in query_dict:
-        del query_dict['page']
+    for param in ('page', 'export_format'):
+        if param in query_dict:
+            del query_dict[param]
     
     end = perf_counter()
     perf = end - init
