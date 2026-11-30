@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import os
 from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import patch
@@ -32,6 +33,7 @@ from apps.analytics.services.customer_kpis import (
     CustomerProfileService,
     CustomerKpisExports,
 )
+from apps.core.models import GeneratedReport
 from apps.customers.models import Customer, CustomerAssignment, CustomerType, CustomerAgreement, CommercialBenefit, AccountsReceivable
 from apps.human_resources.models import BusinessUnit
 from apps.products.models import Product, ProductClass, ProductCategory, Stock
@@ -1033,6 +1035,56 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         empty_table = pq.read_table(empty_exporter.export_yearly_sale_breakdown_parquet(is_seller=False))
         self.assertEqual(empty_table.num_rows, 0)
         self.assertIn('ID Cliente', empty_table.column_names)
+
+    @patch('apps.analytics.exports.async_task')
+    def test_yearly_sale_breakdown_export_view_formats(self, mock_async_task):
+        """
+        receives a mocked async_task callable and tests csv, json, parquet, and invalid fallback responses on the export view.
+        returns none after verifying content types, filenames, parsed payloads, and queued generated report metadata.
+        raises assertionerror if any format response headers, payloads, or background persistence arguments fail.
+        """
+        self.client.force_login(self.user)
+        export_url = reverse('analytics:yearly_sale_breakdown_export_view')
+
+        cases = [
+            ('csv', 'text/csv; charset=utf-8', '.csv', 'CSV'),
+            ('json', 'application/json; charset=utf-8', '.json', 'JSON'),
+            ('parquet', 'application/vnd.apache.parquet', '.parquet', 'PARQUET'),
+            ('invalid_fmt', 'text/csv; charset=utf-8', '.csv', 'CSV'),
+        ]
+
+        for fmt_param, expected_ct, expected_ext, expected_label in cases:
+            mock_async_task.reset_mock()
+            response = self.client.get(export_url, {
+                'dimension': 'customer_productclass_product',
+                'route': [self.route_a.id],
+                'export_format': fmt_param,
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response['Content-Type'], expected_ct)
+            self.assertIn(expected_ext, response['Content-Disposition'])
+
+            if expected_ext == '.csv':
+                rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'))))
+                self.assertGreater(len(rows), 1)
+            elif expected_ext == '.json':
+                records = json.loads(response.content.decode('utf-8'))
+                self.assertGreater(len(records), 0)
+                self.assertTrue(all(r['ID Cliente'] == self.customer_1.id for r in records))
+            elif expected_ext == '.parquet':
+                table = pq.read_table(io.BytesIO(response.content))
+                self.assertGreater(table.num_rows, 0)
+                self.assertIn('Venta Neta 2024', table.column_names)
+
+            self.assertTrue(mock_async_task.called)
+            task_name, report_id, temp_path, filename = mock_async_task.call_args[0]
+            self.assertEqual(task_name, 'apps.core.tasks.save_generated_report_file_task')
+            self.assertTrue(filename.endswith(expected_ext))
+            report = GeneratedReport.objects.get(id=report_id)
+            self.assertIn(f'({expected_label})', report.title)
+            self.assertEqual(report.filters.get('export_format'), expected_ext.lstrip('.'))
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
 
 
 class CustomerKpisAgreementsTestCase(TestCase):

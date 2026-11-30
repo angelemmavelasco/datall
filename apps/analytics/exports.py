@@ -459,6 +459,11 @@ def target_achievement_export_view(request):
 
 @login_required
 def yearly_sale_breakdown_export_view(request):
+    """
+    receives an authenticated http request with breakdown filters and an optional export_format query parameter.
+    returns an attachment http response in csv, json, or apache parquet format while queuing report persistence.
+    raises databaseerror or serialization errors if querying transactions or writing the requested format fails.
+    """
     start = perf_counter()
     user = request.user
 
@@ -479,9 +484,6 @@ def yearly_sale_breakdown_export_view(request):
     filtered_tx_qs = filter_set.qs
     cleaned_data = filter_set.form.cleaned_data if filter_set.is_valid() else {}
 
-    serializable_cleaned_data = {k: _make_serializable(v) for k, v in cleaned_data.items()}
-    serializable_cleaned_data['dimension'] = dimension
-
     dim_label = YearlySaleBreakdownService.DIMENSION_CONFIG.get(dimension, {}).get('label', dimension)
 
     is_seller = user.groups.filter(name='vendedor').exists()
@@ -494,23 +496,36 @@ def yearly_sale_breakdown_export_view(request):
     )
 
     exports_service = YearlySaleBreakdownExports(breakdown_service=breakdown_service)
-    csv_file = exports_service.export_yearly_sale_breakdown_csv(is_seller=is_seller)
-    file_bytes = csv_file.getvalue()
+    format_map = {
+        'csv': (exports_service.export_yearly_sale_breakdown_csv, 'csv', 'text/csv; charset=utf-8'),
+        'json': (exports_service.export_yearly_sale_breakdown_json, 'json', 'application/json; charset=utf-8'),
+        'parquet': (exports_service.export_yearly_sale_breakdown_parquet, 'parquet', 'application/vnd.apache.parquet'),
+    }
+    raw_format = (req_data.get('export_format') or 'csv').strip().lower()
+    export_format = raw_format if raw_format in format_map else 'csv'
+    export_method, file_ext, content_type = format_map[export_format]
+
+    serializable_cleaned_data = {k: _make_serializable(v) for k, v in cleaned_data.items()}
+    serializable_cleaned_data['dimension'] = dimension
+    serializable_cleaned_data['export_format'] = export_format
+
+    export_file = export_method(is_seller=is_seller)
+    file_bytes = export_file.getvalue()
 
     timestamp_str = timezone.localdate().strftime('%Y%m%d_%H%M%S')
-    filename = f"reporte_desglose_anual_ventas_{dimension}_{timestamp_str}.csv"
+    filename = f"reporte_desglose_anual_ventas_{dimension}_{timestamp_str}.{file_ext}"
 
     try:
         temp_dir = os.path.join(settings.MEDIA_ROOT, 'temp_reports')
         os.makedirs(temp_dir, exist_ok=True)
-        temp_filename = f"{uuid.uuid4().hex}.csv"
+        temp_filename = f"{uuid.uuid4().hex}.{file_ext}"
         temp_file_path = os.path.join(temp_dir, temp_filename)
         with open(temp_file_path, 'wb') as f:
             f.write(file_bytes)
 
         report = GeneratedReport.objects.create(
             user=user,
-            title=f"Reporte de Desglose Anual de Ventas - {dim_label}",
+            title=f"Reporte de Desglose Anual de Ventas ({export_format.upper()}) - {dim_label}",
             module_name="yearly_sale_breakdown",
             status=GeneratedReport.Status.PENDING,
             filters=serializable_cleaned_data,
@@ -527,11 +542,11 @@ def yearly_sale_breakdown_export_view(request):
         print(f"[YEARLY BREAKDOWN EXPORT] Error queuing background persistence: {bg_err}", flush=True)
 
     end = perf_counter()
-    print(f"Yearly Sale Breakdown direct export took {end - start:.2f} seconds")
+    print(f"Yearly Sale Breakdown {export_format.upper()} direct export took {end - start:.4f} seconds ({len(file_bytes)} bytes)")
 
     response = HttpResponse(
         file_bytes,
-        content_type="text/csv; charset=utf-8"
+        content_type=content_type
     )
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     response["Content-Length"] = len(file_bytes)
