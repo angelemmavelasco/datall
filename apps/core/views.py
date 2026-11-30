@@ -26,7 +26,9 @@ from .services.user_docs import UserDocsService
 
 def custom_csrf_failure_view(request, reason=""):
     """
-    personalized handler for csrf failure
+    receives an http request and an optional csrf failure reason string.
+    returns an htmx redirect response or redirects to the login view with a warning message.
+    raises noreversematch if the login url name cannot be resolved.
     """
     if request.headers.get('HX-Request') or getattr(request, 'htmx', False):
         response = HttpResponse(status=200)
@@ -385,7 +387,6 @@ def upload_options_list_view(request):
         title_label = catalog_titles.get(model_key, model_key.title())
 
         try:
-            # write directly to shared local disk volume
             temp_dir = os.path.join(settings.MEDIA_ROOT, 'temp_uploads')
             os.makedirs(temp_dir, exist_ok=True)
 
@@ -400,7 +401,6 @@ def upload_options_list_view(request):
                     dest.write(chunk)
                     total_bytes += len(chunk)
 
-            # create GeneratedReport notification record without file in R2 (file=None)
             report = GeneratedReport.objects.create(
                 user=request.user,
                 title=f"Importación: {title_label}",
@@ -499,7 +499,11 @@ def upload_options_list_view(request):
 
 @login_required
 def user_reports_partial_view(request):
-    """Returns the list of generated reports for the current user and marks them as seen"""
+    """
+    receives an authenticated http request to load the current user generated reports drawer.
+    returns an http response rendering the user reports partial and marks finished reports as seen.
+    raises databaseerror or templatedoesnotexist if report querying or template rendering fails.
+    """
     reports = GeneratedReport.objects.filter(user=request.user).order_by('-created_at')[:20]
     GeneratedReport.objects.filter(
         user=request.user,
@@ -512,7 +516,9 @@ def user_reports_partial_view(request):
 @login_required
 def report_download_view(request, pk: int):
     """
-    secure download handler for generated reports.
+    receives an authenticated http request and a generated report primary key integer.
+    returns a file download response or redirects when unauthorized, missing, or served remotely.
+    raises http404 if the requested generated report does not exist.
     """
     report = get_object_or_404(GeneratedReport, pk=pk)
 
@@ -552,7 +558,11 @@ def report_download_view(request, pk: int):
 
 @login_required
 def reports_indicator_view(request):
-    """Returns the nav indicator partial with smart polling status and animated alert icon"""
+    """
+    receives an authenticated http request to check pending and unseen user report notifications.
+    returns an http response rendering the navigation reports indicator partial.
+    raises databaseerror or templatedoesnotexist if report status querying or rendering fails.
+    """
     has_pending = GeneratedReport.objects.filter(
         user=request.user,
         status=GeneratedReport.Status.PENDING
@@ -570,11 +580,12 @@ def reports_indicator_view(request):
     }
     return render(request, 'core/partials/_reports_nav_indicator.html', context)
 
-#used universally
 @login_required
 def user_options_view(request):
     """
-    Returns HTML option items for searchable user dropdowns via HTMX.
+    receives an authenticated htmx http request with optional user search and selection parameters.
+    returns an http response rendering html option items for searchable user dropdowns.
+    raises databaseerror or templatedoesnotexist if user filtering or template rendering fails.
     """
     q = request.GET.get('q_user', request.GET.get('q', '')).strip()
     field_name = request.GET.get('field_name', 'user')
