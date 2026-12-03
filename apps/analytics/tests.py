@@ -1831,6 +1831,26 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertIn('Febrero 2025', html)
         self.assertNotIn('export_format=parquet&amp;dimension=customer_productclass_product&amp;expanded_years=', html)
 
+    def test_level_1_rows_template_renders_monthly_cells_and_customer_type_label(self):
+        """
+        receives no parameters and verifies level 1 rows render aligned monthly cells and clean customer type labels.
+        returns none after asserting exact cell counts per row and omission of id prefix for customer type nodes.
+        raises assertionerror if monthly cells are missing or customer type prefix formatting is incorrect.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_view')
+        response = self.client.get(
+            url,
+            {'dimension': 'customertype_productclass_product', 'expanded_years': '2025'},
+            HTTP_HX_REQUEST='true',
+            HTTP_HX_TARGET='load-more-row-1',
+        )
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode('utf-8')
+        self.assertIn('Independiente', html)
+        self.assertNotIn('CT_IND', html)
+        self.assertEqual(html.count('<td '), 7)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
