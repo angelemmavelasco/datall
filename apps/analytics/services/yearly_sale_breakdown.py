@@ -1248,6 +1248,57 @@ class YearlySaleBreakdownService:
 class YearlySaleBreakdownExports:
     breakdown_service: YearlySaleBreakdownService
 
+    def _resolve_export_months_by_year(
+        self, years: list[int], max_month_by_year: dict[int, int]
+    ) -> dict[int, list[int]]:
+        """
+        receives sorted year integers and a mapping of maximum transaction month per year.
+        returns a dictionary mapping each year to its ordered list of export month integers.
+        raises no errors and honors selected month filters when present in cleaned_data.
+        """
+        cleaned_data = self.breakdown_service.cleaned_data
+        selected_months = cleaned_data.get('months') if cleaned_data else None
+        if selected_months:
+            month_ints = sorted({
+                int(m) for m in selected_months
+                if str(m).isdigit() and 1 <= int(m) <= 12
+            })
+            if month_ints:
+                return {y: list(month_ints) for y in years}
+
+        return {
+            y: list(range(1, max_month_by_year[y] + 1)) if y in max_month_by_year else []
+            for y in years
+        }
+
+    def _append_period_export_values(
+        self,
+        row_data: list[Any],
+        net: float,
+        profit: float,
+        prev_net: float | None,
+        is_seller: bool,
+    ) -> None:
+        """
+        receives an output row list, period net and profit amounts, optional prior net, and seller flag.
+        returns none after appending rounded net, growth percentage, and role based margin fields.
+        raises typeerror if non numeric values are provided for net or profit calculations.
+        """
+        metrics = self.breakdown_service._build_period_metrics(
+            net=net,
+            profit=profit,
+            prev_net=prev_net,
+        )
+        if is_seller:
+            row_data.extend([metrics['net'], metrics['growth'], metrics['margin_label']])
+        else:
+            row_data.extend([
+                metrics['net'],
+                metrics['growth'],
+                metrics['margin'],
+                metrics['margin_label'],
+            ])
+
     def _build_export_dataset(
         self, is_seller: bool = False
     ) -> tuple[list[str], list[list[Any]], list[str]]:

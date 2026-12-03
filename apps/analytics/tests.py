@@ -1891,6 +1891,44 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertIn('pl-32', l5_html)
         self.assertEqual(l5_html.count('<td '), 14)
 
+    def test_export_months_resolver_and_period_values_helper(self):
+        """
+        receives no parameters and verifies export month resolution and seller versus admin metric formatting.
+        returns none after asserting default max month ranges, filtered month overrides, and appended row values.
+        raises assertionerror if resolved month lists or appended export metrics differ from expectations.
+        """
+        service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+        self.assertEqual(
+            exporter._resolve_export_months_by_year([2024, 2025], {2024: 12, 2025: 3}),
+            {2024: list(range(1, 13)), 2025: [1, 2, 3]},
+        )
+
+        admin_row = []
+        exporter._append_period_export_values(admin_row, net=1200.0, profit=540.0, prev_net=1000.0, is_seller=False)
+        self.assertEqual(admin_row, [1200.0, 20.0, 45.0, 'Excelente'])
+
+        seller_row = []
+        exporter._append_period_export_values(seller_row, net=1200.0, profit=540.0, prev_net=1000.0, is_seller=True)
+        self.assertEqual(seller_row, [1200.0, 20.0, 'Excelente'])
+
+        filtered_service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={'months': ['5', '1']},
+        )
+        filtered_exporter = YearlySaleBreakdownExports(breakdown_service=filtered_service)
+        self.assertEqual(
+            filtered_exporter._resolve_export_months_by_year([2025], {2025: 12}),
+            {2025: [1, 5]},
+        )
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
