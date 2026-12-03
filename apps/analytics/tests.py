@@ -1734,6 +1734,36 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertNotIn('expanded_years=', cols_map[2025]['toggle_query_string'])
         self.assertEqual(total_columns, 1 + 2 + 4)
 
+    def test_yearly_sale_breakdown_children_view_level_5_and_expanded_years(self):
+        """
+        receives no parameters and verifies the children view resolves level 5 nodes and propagates expanded years.
+        returns none after asserting level 5 customer items, monthly totals, and preserved expanded_years query string.
+        raises assertionerror if level 4 parent filtering fails or monthly totals are omitted from child items.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_children_view')
+        response = self.client.get(url, {
+            'dimension': 'management_route_productclass_customertype_customer',
+            'level': '5',
+            'l1_id': self.bu_1.id,
+            'l2_id': self.route_a.id,
+            'l3_id': self.class_analgesic.id,
+            'l4_id': self.customer_type.id,
+            'parent_node_id': f'n1_{self.bu_1.id}_{self.route_a.id}_{self.class_analgesic.id}_{self.customer_type.id}',
+            'expanded_years': '2025',
+        })
+        self.assertEqual(response.status_code, 200)
+        items = response.context['items']
+        self.assertEqual({i['id'] for i in items}, {self.customer_1.id, self.customer_2.id})
+        self.assertEqual(response.context['expanded_years'], [2025])
+        self.assertIn('expanded_years=2025', response.context['query_string'])
+        self.assertNotIn('l4_id=', response.context['query_string'])
+
+        c1 = next(i for i in items if i['id'] == self.customer_1.id)
+        t2025 = next(t for t in c1['totals'] if t['year'] == 2025)
+        self.assertTrue(t2025['is_expanded'])
+        self.assertEqual(len(t2025['months']), 4)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """

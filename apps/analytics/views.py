@@ -727,8 +727,10 @@ def yearly_sale_breakdown_children_view(request):
         'l1_id': req_data.get('l1_id'),
         'l2_id': req_data.get('l2_id'),
         'l3_id': req_data.get('l3_id'),
+        'l4_id': req_data.get('l4_id'),
         'parent_node_id': req_data.get('parent_node_id', ''),
     }
+    expanded_years = _parse_expanded_years(req_data)
 
     sale_transaction_service = SaleTransactionsService(user=request.user)
     perspective = YearlySaleBreakdownService.get_perspective(dimension)
@@ -746,6 +748,7 @@ def yearly_sale_breakdown_children_view(request):
         dimension=dimension,
         user=request.user,
         cleaned_data=cleaned_data,
+        expanded_years=expanded_years,
     )
 
     child_items = breakdown_service.get_level_children(
@@ -754,9 +757,11 @@ def yearly_sale_breakdown_children_view(request):
     )
 
     query_dict = req_data.copy()
-    for param in ['level', 'l1_id', 'l2_id', 'l3_id', 'parent_node_id', 'page']:
+    for param in ['level', 'l1_id', 'l2_id', 'l3_id', 'l4_id', 'parent_node_id', 'page', 'export_format', 'expanded_years']:
         if param in query_dict:
             del query_dict[param]
+    if breakdown_service.expanded_years:
+        query_dict.setlist('expanded_years', [str(y) for y in breakdown_service.expanded_years])
 
     is_seller = (
         request.user.is_authenticated
@@ -767,6 +772,7 @@ def yearly_sale_breakdown_children_view(request):
         'items': child_items,
         'dimension': dimension,
         'available_years': breakdown_service.sorted_years,
+        'expanded_years': breakdown_service.expanded_years,
         'parent_node_id': parent_filters.get('parent_node_id', ''),
         'query_string': query_dict.urlencode(),
         'is_seller': is_seller,
