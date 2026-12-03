@@ -1472,6 +1472,38 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertEqual(very_bad['margin_label'], 'Muy malo')
         self.assertAlmostEqual(very_bad['growth'], -100.0, places=2)
 
+    def test_expanded_years_normalization_and_active_months(self):
+        """
+        receives no parameters and validates expanded year filtering, active month ranges, and prior december detection.
+        returns none after asserting invalid years are ignored and month filters override default month ranges.
+        raises assertionerror if expanded years, active months, or prior continuity years differ from expectations.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        base_tx_qs = tx_service.read_transactions_by_allowed_customers()
+
+        service = YearlySaleBreakdownService(
+            queryset=base_tx_qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2025, '2024', 2025, 2099, 'bad'],
+        )
+        self.assertEqual(service.expanded_years, [2024, 2025])
+        self.assertEqual(service.expanded_months_by_year[2024], list(range(1, 9)))
+        self.assertEqual(service.expanded_months_by_year[2025], list(range(1, 5)))
+        self.assertEqual(service._get_prev_december_years(), [2024])
+
+        filtered_service = YearlySaleBreakdownService(
+            queryset=base_tx_qs.filter(sale_date__month__in=[2, 4]),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={'months': ['4', '2']},
+            expanded_years=[2025],
+        )
+        self.assertEqual(filtered_service.expanded_years, [2025])
+        self.assertEqual(filtered_service.expanded_months_by_year[2025], [2, 4])
+        self.assertEqual(filtered_service._get_prev_december_years(), [])
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """

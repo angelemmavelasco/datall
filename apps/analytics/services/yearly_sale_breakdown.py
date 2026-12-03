@@ -21,9 +21,11 @@ class YearlySaleBreakdownService:
     dimension: str = 'customer_productclass_product'
     user: Any | None = None
     cleaned_data: dict[str, Any] | None = None
+    expanded_years: list[int] = field(default_factory=list)
 
     dimension_config: dict[str, Any] = field(init=False)
     sorted_years: list[int] = field(default_factory=list, init=False)
+    expanded_months_by_year: dict[int, list[int]] = field(default_factory=dict, init=False)
 
     MONTH_NAMES = {
         1: 'Enero',
@@ -254,6 +256,8 @@ class YearlySaleBreakdownService:
         self.dimension_config = self.DIMENSION_CONFIG[self.dimension]
         self._apply_dimension_filters()
         self.sorted_years = self._extract_sorted_years()
+        self.expanded_years = self._normalize_expanded_years()
+        self.expanded_months_by_year = self._extract_expanded_months()
 
     def _apply_dimension_filters(self) -> None:
         if (
@@ -319,6 +323,69 @@ class YearlySaleBreakdownService:
         if not min_date or not max_date:
             return []
         return list(range(min_date.year, max_date.year + 1))
+
+    def _normalize_expanded_years(self) -> list[int]:
+        """
+        receives no parameters and filters requested expanded years against available sorted years.
+        returns an ascending list of unique valid integer years eligible for monthly expansion.
+        raises no errors and ignores invalid or unavailable year values.
+        """
+        if not self.expanded_years or not self.sorted_years:
+            return []
+        valid_years = set(self.sorted_years)
+        normalized = set()
+        for raw_year in self.expanded_years:
+            try:
+                year_int = int(raw_year)
+            except (TypeError, ValueError):
+                continue
+            if year_int in valid_years:
+                normalized.add(year_int)
+        return sorted(normalized)
+
+    def _extract_expanded_months(self) -> dict[int, list[int]]:
+        """
+        receives no parameters and determines active month numbers for each expanded year.
+        returns a dictionary mapping each expanded year to an ascending list of month integers.
+        raises databaseerror if querying maximum transaction dates per expanded year fails.
+        """
+        if not self.expanded_years:
+            return {}
+
+        selected_months = self.cleaned_data.get('months') if self.cleaned_data else None
+        if selected_months:
+            month_ints = sorted({
+                int(m) for m in selected_months
+                if str(m).isdigit() and 1 <= int(m) <= 12
+            })
+            if month_ints:
+                return {y: list(month_ints) for y in self.expanded_years}
+
+        max_dates_qs = (
+            self.queryset
+            .filter(sale_date__year__in=self.expanded_years)
+            .values('sale_date__year')
+            .annotate(max_date=Max('sale_date'))
+            .order_by()
+        )
+        max_month_map = {
+            row['sale_date__year']: row['max_date'].month
+            for row in max_dates_qs
+            if row.get('max_date') is not None
+        }
+        return {
+            y: list(range(1, max_month_map[y] + 1)) if y in max_month_map else []
+            for y in self.expanded_years
+        }
+
+    def _get_prev_december_years(self) -> list[int]:
+        """
+        receives no parameters and identifies previous years available for january continuity growth.
+        returns an ascending list of prior integer years present in sorted_years for expanded years.
+        raises no errors during execution.
+        """
+        available = set(self.sorted_years)
+        return sorted({y - 1 for y in self.expanded_years if (y - 1) in available})
 
     def _init_annual_totals(self) -> dict[int, dict[str, float]]:
         return {y: {'net': 0.0, 'profit': 0.0} for y in self.sorted_years}
