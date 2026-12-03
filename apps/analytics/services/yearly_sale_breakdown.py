@@ -387,6 +387,18 @@ class YearlySaleBreakdownService:
         available = set(self.sorted_years)
         return sorted({y - 1 for y in self.expanded_years if (y - 1) in available})
 
+    def _build_monthly_period_q(self) -> Q:
+        """
+        receives no parameters and builds a django q filter for expanded years and prior december lookups.
+        returns a q object matching expanded year transactions plus prior year december transactions when available.
+        raises no errors during execution.
+        """
+        period_q = Q(sale_date__year__in=self.expanded_years)
+        prev_dec_years = self._get_prev_december_years()
+        if prev_dec_years:
+            period_q |= Q(sale_date__year__in=prev_dec_years, sale_date__month=12)
+        return period_q
+
     def _init_annual_totals(self) -> dict[int, dict[str, float]]:
         return {y: {'net': 0.0, 'profit': 0.0} for y in self.sorted_years}
 
@@ -591,6 +603,29 @@ class YearlySaleBreakdownService:
                 totals_map[k1_id][y]['net'] += net
                 totals_map[k1_id][y]['profit'] += profit
 
+        monthly_totals_map: dict[Any, dict[tuple[int, int], dict[str, float]]] | None = None
+        if self.expanded_years:
+            monthly_totals_map = {
+                cid: self._init_monthly_totals() for cid in top_l1_ids
+            }
+            monthly_data = (
+                self.queryset
+                .filter(**{f'{l1_id}__in': top_l1_ids})
+                .filter(self._build_monthly_period_q())
+                .values(l1_id, 'sale_date__year', 'sale_date__month')
+                .annotate(
+                    total_net=Sum('net_amount'),
+                    total_profit=Sum('profit'),
+                )
+                .order_by()
+            )
+            for row in monthly_data:
+                k1_id = row.get(l1_id)
+                period_key = (row.get('sale_date__year'), row.get('sale_date__month'))
+                if k1_id in monthly_totals_map and period_key in monthly_totals_map[k1_id]:
+                    monthly_totals_map[k1_id][period_key]['net'] += float(row.get('total_net') or 0.0)
+                    monthly_totals_map[k1_id][period_key]['profit'] += float(row.get('total_profit') or 0.0)
+
         result = []
         is_route = 'route' in l1_id and l1_model == Route
         is_customer = 'customer' in l1_id and l1_model == Customer
@@ -617,7 +652,10 @@ class YearlySaleBreakdownService:
                 'has_children': depth > 1,
                 'node_id': node_id,
                 'l1_id': k1_id,
-                'totals': self._flatten_annual_totals(totals_map[k1_id]),
+                'totals': self._flatten_annual_totals(
+                    totals_map[k1_id],
+                    monthly_totals_map[k1_id] if monthly_totals_map else None,
+                ),
             })
 
         return result
