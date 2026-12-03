@@ -433,6 +433,7 @@ class YearlySaleBreakdownService:
         is_product = 'product' in l1_id and l1_model == Product
         is_class = l1_model == ProductClass
         is_management = l1_model == BusinessUnit
+        is_customer_type = l1_model == CustomerType
 
         for k1_id in top_l1_ids:
             name = l1_names.get(k1_id) or 'Sin registro'
@@ -445,6 +446,7 @@ class YearlySaleBreakdownService:
                 'is_product': is_product,
                 'is_class': is_class,
                 'is_management': is_management,
+                'is_customer_type': is_customer_type,
                 'level': 1,
                 'next_level': 2,
                 'depth': depth,

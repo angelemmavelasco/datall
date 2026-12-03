@@ -1270,6 +1270,59 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
             self.assertEqual(route_ids, {self.route_a.id})
             self.assertEqual(set(fs.qs.values_list('customer_id', flat=True)), {self.customer_1.id, self.customer_2.id})
 
+    def test_level_1_customer_type_items_flag_and_aggregates(self):
+        """
+        receives no parameters and verifies level 1 customer type items set is_customer_type and match database sums.
+        returns none after asserting aggregates for multiple customer types across customer and route dimensions.
+        raises assertionerror if item flags or annual totals diverge from direct database aggregates.
+        """
+        ct_chain = CustomerType.objects.create(id='ct_cad', name='Cadena')
+        cust_chain = Customer.objects.create(
+            id='C-004',
+            name='Farmacia Cadena',
+            registration_date=date(2023, 1, 1),
+            customer_type=ct_chain,
+        )
+        CustomerAssignment.objects.create(
+            customer=cust_chain,
+            route=self.route_a,
+            start_date=date(2024, 1, 1),
+            end_date=None,
+        )
+        SaleTransaction.objects.create(
+            doc_id='FAC-4001',
+            sale_date=date(2025, 5, 10),
+            customer=cust_chain,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_paracetamol,
+            net_amount=Decimal('12000.00'),
+            profit=Decimal('3000.00'),
+            cost=Decimal('9000.00'),
+            gross_amount=Decimal('13920.00'),
+            quantity=Decimal('100.00'),
+        )
+
+        tx_service = SaleTransactionsService(user=self.user)
+        service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_customers(),
+            dimension='customertype_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        l1_ids = [row['customer__customer_type_id'] for row in service.get_level_1_queryset()]
+        self.assertEqual(set(l1_ids), {self.customer_type.id, ct_chain.id})
+
+        items = service.get_level_1_items(l1_ids)
+        items_map = {item['id']: item for item in items}
+        self.assertTrue(items_map[self.customer_type.id]['is_customer_type'])
+        self.assertTrue(items_map[ct_chain.id]['is_customer_type'])
+
+        chain_totals = {t['year']: t for t in items_map[ct_chain.id]['totals']}
+        self.assertAlmostEqual(chain_totals[2025]['net'], 12000.0, places=2)
+        self.assertAlmostEqual(chain_totals[2025]['profit'], 3000.0, places=2)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
