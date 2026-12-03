@@ -22,25 +22,27 @@
             {% else %}
                 <span class="w-4 flex justify-center shrink-0 text-secondary text-xs">•</span>
             {% endif %}
-            <span class="truncate font-semibold text-title" title="{% if item.is_route %}Ruta {% endif %}{% if item.id and item.id != 'otros' and not item.is_class and not item.is_management %}{{ item.id|upper }} - {% endif %}{{ item.name|title }}">
-                {% if item.is_route %}Ruta {% endif %}{% if item.id and item.id != 'otros' and not item.is_class and not item.is_management %}<span class="text-muted text-xs">{{ item.id|upper }}</span> - {% endif %}{{ item.name|title }}
+            <span class="truncate font-semibold text-title" title="{% if item.is_route %}Ruta {% endif %}{% if item.id and item.id != 'otros' and not item.is_class and not item.is_management and not item.is_customer_type %}{{ item.id|upper }} - {% endif %}{{ item.name|title }}">
+                {% if item.is_route %}Ruta {% endif %}{% if item.id and item.id != 'otros' and not item.is_class and not item.is_management and not item.is_customer_type %}<span class="text-muted text-xs">{{ item.id|upper }}</span> - {% endif %}{{ item.name|title }}
             </span>
         </div>
     </td>
     {% for total in item.totals %}
-        <td class="p-1 text-right text-strong border-r border-b border-border min-w-[140px]">
-            <div class="flex items-center justify-between gap-2">
-                <span class="rounded text-[10px] px-1 py-[1px] whitespace-nowrap font-medium {{ total.growth_badge_class }}">
-                    {% if total.growth > 0 %}+{% endif %}{{ total.growth|default:0|floatformat:2|intcomma }}%
-                </span>
-                <div class="text-right">
-                    <span class="text-title font-medium text-xs">$ {{ total.net|default:0|floatformat:2|intcomma }}</span><br>
+        <td class="p-1 text-right text-strong border-r border-b border-border min-w-[165px] {% if total.is_expanded %}bg-hover/15{% endif %}">
+            <div class="flex flex-col gap-0.5">
+                <div class="text-right whitespace-nowrap">
+                    <span class="text-body font-semibold text-xs">$ {{ total.net|default:0|floatformat:2|intcomma }}</span>
+                </div>
+                <div class="flex items-center justify-between gap-2 whitespace-nowrap">
+                    <span class="rounded text-[10px] px-1 py-[1px] font-medium {{ total.growth_badge_class }}">
+                        {% if total.growth > 0 %}+{% endif %}{{ total.growth|default:0|floatformat:2|intcomma }}%
+                    </span>
                     {% if is_seller %}
                         <span class="italic text-[10px] font-medium {{ total.margin_class }}">
                             Mrg: {{ total.margin_label }}
                         </span>
                     {% else %}
-                        <span class="text-muted italic text-[10px]">
+                        <span class="text-title italic text-[10px]">
                             Mrg: {{ total.margin|default:0|floatformat:2|intcomma }}%
                             <span class="text-[9px] {{ total.margin_class }}">
                                 {{ total.margin_label }}
@@ -50,6 +52,32 @@
                 </div>
             </div>
         </td>
+        {% for month_total in total.months %}
+            <td class="px-1.5 py-1 text-right border-r border-b border-border min-w-[130px] bg-page/60">
+                <div class="flex flex-col gap-0.5">
+                    <div class="text-right whitespace-nowrap leading-tight">
+                        <span class="text-title/85 font-normal text-[10px]">$ {{ month_total.net|default:0|floatformat:2|intcomma }}</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-1.5 whitespace-nowrap leading-tight">
+                        <span class="rounded text-[9px] px-1 py-[0.5px] font-normal opacity-80 {{ month_total.growth_badge_class }}">
+                            {% if month_total.growth > 0 %}+{% endif %}{{ month_total.growth|default:0|floatformat:2|intcomma }}%
+                        </span>
+                        {% if is_seller %}
+                            <span class="italic text-[9px] font-normal opacity-80 {{ month_total.margin_class }}">
+                                Mrg: {{ month_total.margin_label }}
+                            </span>
+                        {% else %}
+                            <span class="text-title/70 italic text-[9px]">
+                                Mrg: {{ month_total.margin|default:0|floatformat:2|intcomma }}%
+                                <span class="text-[8px] opacity-80 {{ month_total.margin_class }}">
+                                    {{ month_total.margin_label }}
+                                </span>
+                            </span>
+                        {% endif %}
+                    </div>
+                </div>
+            </td>
+        {% endfor %}
     {% endfor %}
 </tr>
 {% endfor %}
@@ -57,7 +85,7 @@
 {% if not items %}
     {% if not page_obj.has_previous %}
     <tr>
-        <td colspan="{{ available_years|length|add:1 }}" class="p-4 text-muted text-center border-border">
+        <td colspan="{{ total_columns|default:1 }}" class="p-4 text-muted text-center border-border">
             <div class="sticky left-1/2 -translate-x-1/2 w-max">
                 {% include 'layouts/data_not_found.html' %}
             </div>
@@ -68,7 +96,7 @@
 
 {% if page_obj and page_obj.has_next %}
 <tr id="load-more-row-{{ page_obj.number }}">
-    <td colspan="{{ available_years|length|add:1 }}" class="p-4 border-t border-border">
+    <td colspan="{{ total_columns|default:1 }}" class="p-4 border-t border-border">
         <div class="sticky left-1/2 -translate-x-1/2 w-max">
             <button hx-get="{{ request.path }}?{% if query_string %}{{ query_string }}&{% endif %}page={{ page_obj.next_page_number }}"
                     hx-target="#load-more-row-{{ page_obj.number }}"

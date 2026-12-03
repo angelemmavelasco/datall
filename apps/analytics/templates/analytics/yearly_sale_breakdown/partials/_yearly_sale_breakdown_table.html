@@ -1,0 +1,43 @@
+<table class="w-full text-left border-separate border-spacing-0 min-w-[600px]">
+    <thead class="sticky top-0 z-30 bg-page">
+        <tr class="border-b border-border text-xs">
+            <th scope="col" class="p-2 text-title border-r border-b border-border sticky top-0 md:left-0 z-35 bg-page min-w-[280px]">
+                Jerarquía / Dimensión
+            </th>
+            {% for col in year_columns %}
+                <th scope="col"
+                    hx-get="{% url 'analytics:yearly_sale_breakdown_view' %}{% if col.toggle_query_string %}?{{ col.toggle_query_string }}{% endif %}"
+                    hx-target="#yearly-sale-breakdown-table-wrapper"
+                    hx-swap="innerHTML"
+                    hx-push-url="true"
+                    title="{% if col.is_expanded %}Ocultar desglose mensual de {{ col.year }}{% else %}Ver desglose mensual de {{ col.year }}{% endif %}"
+                    class="p-2 bg-body text-page font-semibold text-center border-r border-b border-border sticky top-0 z-30 min-w-[180px] cursor-pointer hover:bg-hover transition-colors select-none">
+                    <div class="flex items-center justify-center gap-1.5">
+                        <span>Año {{ col.year }}</span>
+                        {% if col.is_expanded %}
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-chevron-down text-page shrink-0">
+                                <circle cx="12" cy="12" r="10"/><path d="m16 10-4 4-4-4"/>
+                            </svg>
+                        {% else %}
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-chevron-right text-page/80 shrink-0">
+                                <circle cx="12" cy="12" r="10"/><path d="m10 8 4 4-4 4"/>
+                            </svg>
+                        {% endif %}
+                    </div>
+                </th>
+                {% for mcol in col.months %}
+                    <th scope="col" class="p-1.5 text-title/80 text-[11px] font-medium text-center border-r border-b border-border sticky top-0 z-30 bg-page min-w-[130px]">
+                        {{ mcol.label }}
+                    </th>
+                {% endfor %}
+            {% empty %}
+                <th scope="col" class="p-2 text-title text-center border-r border-b border-border sticky top-0 z-30 bg-page">
+                    Sin periodos
+                </th>
+            {% endfor %}
+        </tr>
+    </thead>
+    <tbody id="yearly-sale-breakdown-rows">
+        {% include "analytics/yearly_sale_breakdown/partials/_yearly_sale_breakdown_rows.html" %}
+    </tbody>
+</table>

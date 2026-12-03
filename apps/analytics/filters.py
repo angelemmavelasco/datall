@@ -282,7 +282,11 @@ class CustomerKpisFilter(django_filters.FilterSet):
             return queryset.exclude(tx_filter).distinct()
 
     def filter_noop(self, queryset: QuerySet, name: str, value: Any) -> QuerySet:
-        """Filtro no-op para parámetros de configuración que no filtran directamente a Customer."""
+        """
+        receives a queryset, a filter field name, and an arbitrary filter value.
+        returns the original queryset unchanged for configuration parameters.
+        raises no errors during execution.
+        """
         return queryset
 
     class Meta:
@@ -526,6 +530,8 @@ CUSTOMER_ASSIGNMENT_DIMENSIONS = (
     'customer_productclass_product',
     'productclass_customer_product',
     'product_customer',
+    'customertype_productclass_product',
+    'customertype_customer_productclass_product',
 )
 
 
@@ -540,6 +546,11 @@ class YearlySaleBreakdownFilter(django_filters.FilterSet):
         ('product_customer', 'Producto → Cliente'),
         ('product_management', 'Producto → Gerencia'),
         ('product_route', 'Producto → Ruta'),
+        ('customertype_management_route', 'Tipo de cliente → Gerencia → Ruta'),
+        ('management_route_customertype', 'Gerencia → Ruta → Tipo de cliente'),
+        ('customertype_productclass_product', 'Tipo de cliente → Clase de producto → Producto'),
+        ('customertype_customer_productclass_product', 'Tipo de cliente → Cliente → Clase de producto → Producto'),
+        ('management_route_productclass_customertype_customer', 'Gerencia → Ruta → Clase de producto → Tipo de cliente → Cliente'),
     ]
 
     MONTH_CHOICES = [
@@ -797,7 +808,6 @@ class MonthlySaleBreakdownFilter(django_filters.FilterSet):
         super().__init__(*args, **kwargs)
 
         today_year = timezone.localdate().year
-        # get distinct years from SaleTransaction or generate range
         years = list(SaleTransaction.objects.dates('sale_date', 'year', order='DESC'))
         year_choices = [(str(d.year), str(d.year)) for d in years] if years else []
         if not year_choices:

@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 from django.db.models import Max, Min, QuerySet, Sum, Q
 from django.utils import timezone
 
-from apps.customers.models import Customer, CustomerAssignment
+from apps.customers.models import Customer, CustomerAssignment, CustomerType
 from apps.human_resources.models import BusinessUnit
 from apps.products.models import Product, ProductClass
 from apps.sales.models import Route
@@ -21,9 +21,26 @@ class YearlySaleBreakdownService:
     dimension: str = 'customer_productclass_product'
     user: Any | None = None
     cleaned_data: dict[str, Any] | None = None
+    expanded_years: list[int] = field(default_factory=list)
 
     dimension_config: dict[str, Any] = field(init=False)
     sorted_years: list[int] = field(default_factory=list, init=False)
+    expanded_months_by_year: dict[int, list[int]] = field(default_factory=dict, init=False)
+
+    MONTH_NAMES = {
+        1: 'Enero',
+        2: 'Febrero',
+        3: 'Marzo',
+        4: 'Abril',
+        5: 'Mayo',
+        6: 'Junio',
+        7: 'Julio',
+        8: 'Agosto',
+        9: 'Septiembre',
+        10: 'Octubre',
+        11: 'Noviembre',
+        12: 'Diciembre',
+    }
 
     DIMENSION_CONFIG = {
         'customer_productclass_product': {
@@ -143,12 +160,93 @@ class YearlySaleBreakdownService:
             'l2_model': Route,
             'l2_label': 'Ruta',
         },
+        'customertype_management_route': {
+            'label': 'Tipo de cliente → Gerencia → Ruta',
+            'perspective': 'routes',
+            'depth': 3,
+            'l1_id': 'customer__customer_type_id',
+            'l1_model': CustomerType,
+            'l1_label': 'Tipo de Cliente',
+            'l2_id': 'route__business_unit_id',
+            'l2_model': BusinessUnit,
+            'l2_label': 'Gerencia',
+            'l3_id': 'route_id',
+            'l3_model': Route,
+            'l3_label': 'Ruta',
+        },
+        'management_route_customertype': {
+            'label': 'Gerencia → Ruta → Tipo de cliente',
+            'perspective': 'routes',
+            'depth': 3,
+            'l1_id': 'route__business_unit_id',
+            'l1_model': BusinessUnit,
+            'l1_label': 'Gerencia',
+            'l2_id': 'route_id',
+            'l2_model': Route,
+            'l2_label': 'Ruta',
+            'l3_id': 'customer__customer_type_id',
+            'l3_model': CustomerType,
+            'l3_label': 'Tipo de Cliente',
+        },
+        'customertype_productclass_product': {
+            'label': 'Tipo de cliente → Clase de producto → Producto',
+            'perspective': 'customers',
+            'depth': 3,
+            'l1_id': 'customer__customer_type_id',
+            'l1_model': CustomerType,
+            'l1_label': 'Tipo de Cliente',
+            'l2_id': 'product_class_id',
+            'l2_model': ProductClass,
+            'l2_label': 'Clase de Producto',
+            'l3_id': 'product_id',
+            'l3_model': Product,
+            'l3_label': 'Producto',
+        },
+        'customertype_customer_productclass_product': {
+            'label': 'Tipo de cliente → Cliente → Clase de producto → Producto',
+            'perspective': 'customers',
+            'depth': 4,
+            'l1_id': 'customer__customer_type_id',
+            'l1_model': CustomerType,
+            'l1_label': 'Tipo de Cliente',
+            'l2_id': 'customer_id',
+            'l2_model': Customer,
+            'l2_label': 'Cliente',
+            'l3_id': 'product_class_id',
+            'l3_model': ProductClass,
+            'l3_label': 'Clase de Producto',
+            'l4_id': 'product_id',
+            'l4_model': Product,
+            'l4_label': 'Producto',
+        },
+        'management_route_productclass_customertype_customer': {
+            'label': 'Gerencia → Ruta → Clase de producto → Tipo de cliente → Cliente',
+            'perspective': 'routes',
+            'depth': 5,
+            'l1_id': 'route__business_unit_id',
+            'l1_model': BusinessUnit,
+            'l1_label': 'Gerencia',
+            'l2_id': 'route_id',
+            'l2_model': Route,
+            'l2_label': 'Ruta',
+            'l3_id': 'product_class_id',
+            'l3_model': ProductClass,
+            'l3_label': 'Clase de Producto',
+            'l4_id': 'customer__customer_type_id',
+            'l4_model': CustomerType,
+            'l4_label': 'Tipo de Cliente',
+            'l5_id': 'customer_id',
+            'l5_model': Customer,
+            'l5_label': 'Cliente',
+        },
     }
 
     CUSTOMER_ASSIGNMENT_DIMENSIONS = (
         'customer_productclass_product',
         'productclass_customer_product',
         'product_customer',
+        'customertype_productclass_product',
+        'customertype_customer_productclass_product',
     )
 
     def __post_init__(self):
@@ -158,6 +256,8 @@ class YearlySaleBreakdownService:
         self.dimension_config = self.DIMENSION_CONFIG[self.dimension]
         self._apply_dimension_filters()
         self.sorted_years = self._extract_sorted_years()
+        self.expanded_years = self._normalize_expanded_years()
+        self.expanded_months_by_year = self._extract_expanded_months()
 
     def _apply_dimension_filters(self) -> None:
         if (
@@ -224,6 +324,81 @@ class YearlySaleBreakdownService:
             return []
         return list(range(min_date.year, max_date.year + 1))
 
+    def _normalize_expanded_years(self) -> list[int]:
+        """
+        receives no parameters and filters requested expanded years against available sorted years.
+        returns an ascending list of unique valid integer years eligible for monthly expansion.
+        raises no errors and ignores invalid or unavailable year values.
+        """
+        if not self.expanded_years or not self.sorted_years:
+            return []
+        valid_years = set(self.sorted_years)
+        normalized = set()
+        for raw_year in self.expanded_years:
+            try:
+                year_int = int(raw_year)
+            except (TypeError, ValueError):
+                continue
+            if year_int in valid_years:
+                normalized.add(year_int)
+        return sorted(normalized)
+
+    def _extract_expanded_months(self) -> dict[int, list[int]]:
+        """
+        receives no parameters and determines active month numbers for each expanded year.
+        returns a dictionary mapping each expanded year to an ascending list of month integers.
+        raises databaseerror if querying maximum transaction dates per expanded year fails.
+        """
+        if not self.expanded_years:
+            return {}
+
+        selected_months = self.cleaned_data.get('months') if self.cleaned_data else None
+        if selected_months:
+            month_ints = sorted({
+                int(m) for m in selected_months
+                if str(m).isdigit() and 1 <= int(m) <= 12
+            })
+            if month_ints:
+                return {y: list(month_ints) for y in self.expanded_years}
+
+        max_dates_qs = (
+            self.queryset
+            .filter(sale_date__year__in=self.expanded_years)
+            .values('sale_date__year')
+            .annotate(max_date=Max('sale_date'))
+            .order_by()
+        )
+        max_month_map = {
+            row['sale_date__year']: row['max_date'].month
+            for row in max_dates_qs
+            if row.get('max_date') is not None
+        }
+        return {
+            y: list(range(1, max_month_map[y] + 1)) if y in max_month_map else []
+            for y in self.expanded_years
+        }
+
+    def _get_prev_december_years(self) -> list[int]:
+        """
+        receives no parameters and identifies previous years available for january continuity growth.
+        returns an ascending list of prior integer years present in sorted_years for expanded years.
+        raises no errors during execution.
+        """
+        available = set(self.sorted_years)
+        return sorted({y - 1 for y in self.expanded_years if (y - 1) in available})
+
+    def _build_monthly_period_q(self) -> Q:
+        """
+        receives no parameters and builds a django q filter for expanded years and prior december lookups.
+        returns a q object matching expanded year transactions plus prior year december transactions when available.
+        raises no errors during execution.
+        """
+        period_q = Q(sale_date__year__in=self.expanded_years)
+        prev_dec_years = self._get_prev_december_years()
+        if prev_dec_years:
+            period_q |= Q(sale_date__year__in=prev_dec_years, sale_date__month=12)
+        return period_q
+
     def _init_annual_totals(self) -> dict[int, dict[str, float]]:
         return {y: {'net': 0.0, 'profit': 0.0} for y in self.sorted_years}
 
@@ -234,57 +409,139 @@ class YearlySaleBreakdownService:
             target[y]['net'] += source[y]['net']
             target[y]['profit'] += source[y]['profit']
 
-    def _flatten_annual_totals(
-        self, totals_dict: dict[int, dict[str, float]]
+    def _build_period_metrics(
+        self, net: float, profit: float, prev_net: float | None
+    ) -> dict[str, Any]:
+        """
+        receives net sales, profit amount, and optional previous period net sales.
+        returns a dictionary containing rounded metrics, margin classification, and badge css classes.
+        raises typeerror if non numeric values are provided for net or profit calculations.
+        """
+        margin = (profit / net * 100.0) if net > 0 else 0.0
+        if prev_net is not None and prev_net > 0:
+            growth = (net - prev_net) / prev_net * 100.0
+        else:
+            growth = 0.0
+
+        if margin >= 43:
+            margin_label = 'Excelente'
+            margin_class = 'text-emerald-600'
+        elif margin >= 40:
+            margin_label = 'Óptimo'
+            margin_class = 'text-emerald-500'
+        elif margin >= 37:
+            margin_label = 'Regular'
+            margin_class = 'text-yellow-500'
+        elif margin >= 35:
+            margin_label = 'Malo'
+            margin_class = 'text-red-500'
+        else:
+            margin_label = 'Muy malo'
+            margin_class = 'text-red-500'
+
+        if growth > 0:
+            growth_badge_class = 'border border-emerald-500 text-emerald-500 bg-emerald-500/10'
+        elif growth < 0:
+            growth_badge_class = 'border border-red-500 text-red-500 bg-red-500/10'
+        else:
+            growth_badge_class = 'border border-border text-muted bg-page'
+
+        return {
+            'net': round(net, 2),
+            'profit': round(profit, 2),
+            'margin': round(margin, 2),
+            'growth': round(growth, 2),
+            'margin_label': margin_label,
+            'margin_class': margin_class,
+            'growth_badge_class': growth_badge_class,
+        }
+
+    def _init_monthly_totals(self) -> dict[tuple[int, int], dict[str, float]]:
+        """
+        receives no parameters and creates zeroed net and profit buckets for expanded months and prior decembers.
+        returns a dictionary keyed by year and month tuples initialized to zero floats.
+        raises no errors during execution.
+        """
+        totals: dict[tuple[int, int], dict[str, float]] = {}
+        for y, months in self.expanded_months_by_year.items():
+            for m in months:
+                totals[(y, m)] = {'net': 0.0, 'profit': 0.0}
+        for prev_y in self._get_prev_december_years():
+            totals.setdefault((prev_y, 12), {'net': 0.0, 'profit': 0.0})
+        return totals
+
+    def _add_monthly_totals(
+        self,
+        target: dict[tuple[int, int], dict[str, float]],
+        source: dict[tuple[int, int], dict[str, float]],
+    ) -> None:
+        """
+        receives target and source dictionaries keyed by year and month tuples.
+        returns none after adding source net and profit values into matching target buckets.
+        raises keyerror if a target period key is missing from the source dictionary.
+        """
+        for key in target:
+            target[key]['net'] += source[key]['net']
+            target[key]['profit'] += source[key]['profit']
+
+    def _flatten_monthly_totals(
+        self,
+        year: int,
+        monthly_totals_dict: dict[tuple[int, int], dict[str, float]] | None,
     ) -> list[dict[str, Any]]:
+        """
+        receives an expanded year integer and optional monthly net and profit aggregates.
+        returns an ordered list of monthly metric dictionaries with month over month growth.
+        raises typeerror if non numeric values are present in the monthly aggregates.
+        """
+        months = self.expanded_months_by_year.get(year, [])
+        if not months or monthly_totals_dict is None:
+            return []
+
+        result = []
+        prev_net: float | None = None
+        if months[0] == 1 and (year - 1) in self.sorted_years:
+            prev_net = monthly_totals_dict.get((year - 1, 12), {}).get('net', 0.0)
+
+        for m in months:
+            entry = monthly_totals_dict.get((year, m), {'net': 0.0, 'profit': 0.0})
+            net = entry['net']
+            profit = entry['profit']
+            metrics = self._build_period_metrics(net=net, profit=profit, prev_net=prev_net)
+            metrics['year'] = year
+            metrics['month'] = m
+            metrics['month_label'] = self.MONTH_NAMES.get(m, str(m))
+            result.append(metrics)
+            prev_net = net
+
+        return result
+
+    def _flatten_annual_totals(
+        self,
+        totals_dict: dict[int, dict[str, float]],
+        monthly_totals_dict: dict[tuple[int, int], dict[str, float]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        receives annual totals and optional monthly aggregates keyed by year and month tuples.
+        returns an ordered list of annual metric dictionaries with attached expanded monthly breakdowns.
+        raises keyerror if a sorted year is absent from the provided annual totals dictionary.
+        """
         result = []
         prev_net = None
 
         for y in self.sorted_years:
             net = totals_dict[y]['net']
             profit = totals_dict[y]['profit']
-
-            margin = (profit / net * 100.0) if net > 0 else 0.0
-            if prev_net is not None and prev_net > 0:
-                growth = (net - prev_net) / prev_net * 100.0
-            else:
-                growth = 0.0
-
-            if margin >= 43:
-                margin_label = 'Excelente'
-                margin_class = 'text-emerald-600'
-            elif margin >= 40:
-                margin_label = 'Óptimo'
-                margin_class = 'text-emerald-500'
-            elif margin >= 37:
-                margin_label = 'Regular'
-                margin_class = 'text-yellow-500'
-            elif margin >= 35:
-                margin_label = 'Malo'
-                margin_class = 'text-red-500'
-            else:
-                margin_label = 'Muy malo'
-                margin_class = 'text-red-500'
-
-            if growth > 0:
-                growth_badge_class = 'border border-emerald-500 text-emerald-500 bg-emerald-500/10'
-            elif growth < 0:
-                growth_badge_class = 'border border-red-500 text-red-500 bg-red-500/10'
-            else:
-                growth_badge_class = 'border border-border text-muted bg-page'
-
-            result.append(
-                {
-                    'year': y,
-                    'net': round(net, 2),
-                    'profit': round(profit, 2),
-                    'margin': round(margin, 2),
-                    'growth': round(growth, 2),
-                    'margin_label': margin_label,
-                    'margin_class': margin_class,
-                    'growth_badge_class': growth_badge_class,
-                }
+            metrics = self._build_period_metrics(net=net, profit=profit, prev_net=prev_net)
+            is_expanded = y in self.expanded_years
+            metrics['year'] = y
+            metrics['is_expanded'] = is_expanded
+            metrics['months'] = (
+                self._flatten_monthly_totals(y, monthly_totals_dict)
+                if is_expanded
+                else []
             )
+            result.append(metrics)
             prev_net = net
 
         return result
@@ -346,12 +603,36 @@ class YearlySaleBreakdownService:
                 totals_map[k1_id][y]['net'] += net
                 totals_map[k1_id][y]['profit'] += profit
 
+        monthly_totals_map: dict[Any, dict[tuple[int, int], dict[str, float]]] | None = None
+        if self.expanded_years:
+            monthly_totals_map = {
+                cid: self._init_monthly_totals() for cid in top_l1_ids
+            }
+            monthly_data = (
+                self.queryset
+                .filter(**{f'{l1_id}__in': top_l1_ids})
+                .filter(self._build_monthly_period_q())
+                .values(l1_id, 'sale_date__year', 'sale_date__month')
+                .annotate(
+                    total_net=Sum('net_amount'),
+                    total_profit=Sum('profit'),
+                )
+                .order_by()
+            )
+            for row in monthly_data:
+                k1_id = row.get(l1_id)
+                period_key = (row.get('sale_date__year'), row.get('sale_date__month'))
+                if k1_id in monthly_totals_map and period_key in monthly_totals_map[k1_id]:
+                    monthly_totals_map[k1_id][period_key]['net'] += float(row.get('total_net') or 0.0)
+                    monthly_totals_map[k1_id][period_key]['profit'] += float(row.get('total_profit') or 0.0)
+
         result = []
         is_route = 'route' in l1_id and l1_model == Route
         is_customer = 'customer' in l1_id and l1_model == Customer
         is_product = 'product' in l1_id and l1_model == Product
         is_class = l1_model == ProductClass
         is_management = l1_model == BusinessUnit
+        is_customer_type = l1_model == CustomerType
 
         for k1_id in top_l1_ids:
             name = l1_names.get(k1_id) or 'Sin registro'
@@ -364,13 +645,17 @@ class YearlySaleBreakdownService:
                 'is_product': is_product,
                 'is_class': is_class,
                 'is_management': is_management,
+                'is_customer_type': is_customer_type,
                 'level': 1,
                 'next_level': 2,
                 'depth': depth,
                 'has_children': depth > 1,
                 'node_id': node_id,
                 'l1_id': k1_id,
-                'totals': self._flatten_annual_totals(totals_map[k1_id]),
+                'totals': self._flatten_annual_totals(
+                    totals_map[k1_id],
+                    monthly_totals_map[k1_id] if monthly_totals_map else None,
+                ),
             })
 
         return result
@@ -422,12 +707,37 @@ class YearlySaleBreakdownService:
                 child_totals[c_id][y]['profit'] += profit
                 child_net_sum[c_id] += net
 
+        child_monthly_totals: dict[Any, dict[tuple[int, int], dict[str, float]]] | None = None
+        if self.expanded_years:
+            child_monthly_totals = defaultdict(self._init_monthly_totals)
+            monthly_data = (
+                self.queryset
+                .filter(**tx_filters)
+                .filter(self._build_monthly_period_q())
+                .values(target_id_field, 'sale_date__year', 'sale_date__month')
+                .annotate(
+                    total_net=Sum('net_amount'),
+                    total_profit=Sum('profit'),
+                )
+                .order_by()
+            )
+            for row in monthly_data:
+                c_id = row.get(target_id_field)
+                if c_id is None:
+                    continue
+                period_key = (row.get('sale_date__year'), row.get('sale_date__month'))
+                if period_key in child_monthly_totals[c_id]:
+                    child_monthly_totals[c_id][period_key]['net'] += float(row.get('total_net') or 0.0)
+                    child_monthly_totals[c_id][period_key]['profit'] += float(row.get('total_profit') or 0.0)
+
         sorted_children = sorted(child_net_sum.items(), key=lambda x: x[1], reverse=True)
 
         if target_level == 2:
             limit = 100 if depth >= 3 else 50
         elif target_level == 3:
-            limit = 50 if depth >= 4 else 50
+            limit = 50
+        elif target_level == 4:
+            limit = 50 if depth >= 5 else 25
         else:
             limit = 25
 
@@ -444,6 +754,7 @@ class YearlySaleBreakdownService:
         is_product = 'product' in target_id_field and target_model == Product
         is_class = target_model == ProductClass
         is_management = target_model == BusinessUnit
+        is_customer_type = target_model == CustomerType
 
         parent_node_id = parent_filters.get('parent_node_id', '')
 
@@ -472,6 +783,7 @@ class YearlySaleBreakdownService:
                 'is_product': is_product,
                 'is_class': is_class,
                 'is_management': is_management,
+                'is_customer_type': is_customer_type,
                 'level': target_level,
                 'next_level': target_level + 1,
                 'depth': depth,
@@ -480,19 +792,29 @@ class YearlySaleBreakdownService:
                 'parent_node_id': parent_node_id,
                 'ancestor_classes': ancestor_classes,
                 'l1_id': parent_filters.get('l1_id'),
-                'totals': self._flatten_annual_totals(child_totals[c_id]),
+                'totals': self._flatten_annual_totals(
+                    child_totals[c_id],
+                    child_monthly_totals[c_id] if child_monthly_totals is not None else None,
+                ),
             }
             if target_level >= 2:
                 item_data['l2_id'] = c_id if target_level == 2 else parent_filters.get('l2_id')
             if target_level >= 3:
                 item_data['l3_id'] = c_id if target_level == 3 else parent_filters.get('l3_id')
+            if target_level >= 4:
+                item_data['l4_id'] = c_id if target_level == 4 else parent_filters.get('l4_id')
 
             result.append(item_data)
 
         if other_pairs:
             other_totals = self._init_annual_totals()
+            other_monthly_totals = (
+                self._init_monthly_totals() if child_monthly_totals is not None else None
+            )
             for o_id, _ in other_pairs:
                 self._add_annual_totals(other_totals, child_totals[o_id])
+                if other_monthly_totals is not None:
+                    self._add_monthly_totals(other_monthly_totals, child_monthly_totals[o_id])
 
             label_otros = (
                 'OTROS PRODUCTOS'
@@ -508,6 +830,7 @@ class YearlySaleBreakdownService:
                 'is_product': is_product,
                 'is_class': is_class,
                 'is_management': is_management,
+                'is_customer_type': is_customer_type,
                 'level': target_level,
                 'next_level': target_level + 1,
                 'depth': depth,
@@ -515,7 +838,7 @@ class YearlySaleBreakdownService:
                 'node_id': node_id,
                 'parent_node_id': parent_node_id,
                 'ancestor_classes': ancestor_classes,
-                'totals': self._flatten_annual_totals(other_totals),
+                'totals': self._flatten_annual_totals(other_totals, other_monthly_totals),
             })
 
         return result
@@ -925,20 +1248,72 @@ class YearlySaleBreakdownService:
 class YearlySaleBreakdownExports:
     breakdown_service: YearlySaleBreakdownService
 
+    def _resolve_export_months_by_year(
+        self, years: list[int], max_month_by_year: dict[int, int]
+    ) -> dict[int, list[int]]:
+        """
+        receives sorted year integers and a mapping of maximum transaction month per year.
+        returns a dictionary mapping each year to its ordered list of export month integers.
+        raises no errors and honors selected month filters when present in cleaned_data.
+        """
+        cleaned_data = self.breakdown_service.cleaned_data
+        selected_months = cleaned_data.get('months') if cleaned_data else None
+        if selected_months:
+            month_ints = sorted({
+                int(m) for m in selected_months
+                if str(m).isdigit() and 1 <= int(m) <= 12
+            })
+            if month_ints:
+                return {y: list(month_ints) for y in years}
+
+        return {
+            y: list(range(1, max_month_by_year[y] + 1)) if y in max_month_by_year else []
+            for y in years
+        }
+
+    def _append_period_export_values(
+        self,
+        row_data: list[Any],
+        net: float,
+        profit: float,
+        prev_net: float | None,
+        is_seller: bool,
+    ) -> None:
+        """
+        receives an output row list, period net and profit amounts, optional prior net, and seller flag.
+        returns none after appending rounded net, growth percentage, and role based margin fields.
+        raises typeerror if non numeric values are provided for net or profit calculations.
+        """
+        metrics = self.breakdown_service._build_period_metrics(
+            net=net,
+            profit=profit,
+            prev_net=prev_net,
+        )
+        if is_seller:
+            row_data.extend([metrics['net'], metrics['growth'], metrics['margin_label']])
+        else:
+            row_data.extend([
+                metrics['net'],
+                metrics['growth'],
+                metrics['margin'],
+                metrics['margin_label'],
+            ])
+
     def _build_export_dataset(
         self, is_seller: bool = False
     ) -> tuple[list[str], list[list[Any]], list[str]]:
         """
         receives a boolean indicating whether seller margin rules apply to the export columns.
-        returns a tuple with column headers, ordered flat data rows, and column type markers.
+        returns a tuple with annual and monthly headers, ordered flat rows, and column type markers.
         raises databaseerror or keyerror if queryset aggregation or dimension lookup fails.
         """
         config = self.breakdown_service.dimension_config
         depth = config['depth']
         years = self.breakdown_service.sorted_years
+        years_set = set(years)
 
         level_keys = [config[f'l{i}_id'] for i in range(1, depth + 1)]
-        group_fields = [*level_keys, 'sale_date__year']
+        group_fields = [*level_keys, 'sale_date__year', 'sale_date__month']
 
         data_list = (
             self.breakdown_service.queryset
@@ -953,23 +1328,37 @@ class YearlySaleBreakdownExports:
         combos: dict[tuple, dict[int, dict[str, float]]] = defaultdict(
             lambda: {y: {'net': 0.0, 'profit': 0.0} for y in years}
         )
+        monthly_combos: dict[tuple, dict[tuple[int, int], dict[str, float]]] = defaultdict(dict)
         combo_total_net: dict[tuple, float] = defaultdict(float)
         level_ids = {i: set() for i in range(1, depth + 1)}
+        max_month_by_year: dict[int, int] = {}
 
         for row in data_list:
             combo_key = tuple(row[k] for k in level_keys)
             y = row['sale_date__year']
-            if y in years:
+            m = row['sale_date__month']
+            if y in years_set and m is not None:
                 net = float(row['total_net'] or 0.0)
                 profit = float(row['total_profit'] or 0.0)
                 combos[combo_key][y]['net'] += net
                 combos[combo_key][y]['profit'] += profit
                 combo_total_net[combo_key] += net
 
+                month_bucket = monthly_combos[combo_key].setdefault(
+                    (y, m), {'net': 0.0, 'profit': 0.0}
+                )
+                month_bucket['net'] += net
+                month_bucket['profit'] += profit
+
+                if m > max_month_by_year.get(y, 0):
+                    max_month_by_year[y] = m
+
                 for i, k in enumerate(level_keys, start=1):
                     val = row[k]
                     if val is not None:
                         level_ids[i].add(val)
+
+        months_by_year = self._resolve_export_months_by_year(years, max_month_by_year)
 
         names_map: dict[int, dict[Any, str]] = {}
         customer_assignment_map: dict[str, dict[str, str]] = {}
@@ -1033,6 +1422,19 @@ class YearlySaleBreakdownExports:
                 headers.append(f'Clasificación Margen {y}')
                 column_types.extend(['float', 'string'])
 
+            for m in months_by_year.get(y, []):
+                month_name = YearlySaleBreakdownService.MONTH_NAMES.get(m, str(m))
+                headers.append(f'Venta Neta {month_name} {y}')
+                headers.append(f'Crecimiento % {month_name} {y}')
+                column_types.extend(['float', 'float'])
+                if is_seller:
+                    headers.append(f'Margen {month_name} {y}')
+                    column_types.append('string')
+                else:
+                    headers.append(f'Margen % {month_name} {y}')
+                    headers.append(f'Clasificación Margen {month_name} {y}')
+                    column_types.extend(['float', 'string'])
+
         sorted_combos = sorted(combos.items(), key=lambda x: combo_total_net[x[0]], reverse=True)
         rows: list[list[Any]] = []
 
@@ -1063,33 +1465,37 @@ class YearlySaleBreakdownExports:
                         name_str.title() if name_str else '',
                     ])
 
+            combo_months = monthly_combos[combo_key]
             prev_net = None
             for y in years:
                 net = totals[y]['net']
                 profit = totals[y]['profit']
-                margin = (profit / net * 100.0) if net > 0 else 0.0
-                if prev_net is not None and prev_net > 0:
-                    growth = (net - prev_net) / prev_net * 100.0
-                else:
-                    growth = 0.0
-
-                if margin >= 43:
-                    m_label = 'Excelente'
-                elif margin >= 40:
-                    m_label = 'Óptimo'
-                elif margin >= 37:
-                    m_label = 'Regular'
-                elif margin >= 35:
-                    m_label = 'Malo'
-                else:
-                    m_label = 'Muy malo'
-
-                if is_seller:
-                    row_data.extend([round(net, 2), round(growth, 2), m_label])
-                else:
-                    row_data.extend([round(net, 2), round(growth, 2), round(margin, 2), m_label])
-
+                self._append_period_export_values(
+                    row_data=row_data,
+                    net=net,
+                    profit=profit,
+                    prev_net=prev_net,
+                    is_seller=is_seller,
+                )
                 prev_net = net
+
+                year_months = months_by_year.get(y, [])
+                prev_month_net: float | None = None
+                if year_months and year_months[0] == 1 and (y - 1) in years_set:
+                    prev_month_net = combo_months.get((y - 1, 12), {}).get('net', 0.0)
+
+                for m in year_months:
+                    m_bucket = combo_months.get((y, m), {'net': 0.0, 'profit': 0.0})
+                    m_net = m_bucket['net']
+                    m_profit = m_bucket['profit']
+                    self._append_period_export_values(
+                        row_data=row_data,
+                        net=m_net,
+                        profit=m_profit,
+                        prev_net=prev_month_net,
+                        is_seller=is_seller,
+                    )
+                    prev_month_net = m_net
 
             rows.append(row_data)
 

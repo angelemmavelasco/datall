@@ -13,6 +13,7 @@ from django.contrib.auth import get_user_model
 from django.core.files.storage import FileSystemStorage
 from django.core.management import call_command
 from django.db.models import Q, Sum
+from django.http import QueryDict
 from django.template.loader import render_to_string
 from django.test import TestCase
 from django.urls import reverse
@@ -38,6 +39,7 @@ from apps.analytics.services.customer_kpis import (
 )
 from apps.analytics.management.commands.benchmark_yearly_sale_exports import run_export_benchmark
 from apps.analytics.tasks import generate_yearly_sale_breakdown_report_task
+from apps.analytics.views import _build_year_columns_context, _parse_expanded_years
 from apps.core.models import GeneratedReport
 from apps.customers.models import Customer, CustomerAssignment, CustomerType, CustomerAgreement, CommercialBenefit, AccountsReceivable
 from apps.human_resources.models import BusinessUnit
@@ -1213,6 +1215,808 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertIn('Apache Parquet', output_text)
         self.assertIn('Multi-CSV', output_text)
         self.assertIn('Storage savings vs CSV', output_text)
+
+    def test_customer_type_dimensions_config_and_perspectives(self):
+        """
+        receives no parameters and verifies configuration and perspectives for the five customer type dimensions.
+        returns none after asserting depths, models, and customer assignment perspective rules.
+        raises assertionerror if any dimension configuration key, depth, or perspective is missing.
+        """
+        expected = {
+            'customertype_management_route': ('routes', 3),
+            'management_route_customertype': ('routes', 3),
+            'customertype_productclass_product': ('customers', 3),
+            'customertype_customer_productclass_product': ('customers', 4),
+            'management_route_productclass_customertype_customer': ('routes', 5),
+        }
+        for dim_key, (perspective, depth) in expected.items():
+            self.assertIn(dim_key, YearlySaleBreakdownService.DIMENSION_CONFIG)
+            cfg = YearlySaleBreakdownService.DIMENSION_CONFIG[dim_key]
+            self.assertEqual(cfg['depth'], depth)
+            self.assertEqual(YearlySaleBreakdownService.get_perspective(dim_key), perspective)
+            if perspective == 'customers':
+                self.assertIn(dim_key, YearlySaleBreakdownService.CUSTOMER_ASSIGNMENT_DIMENSIONS)
+            else:
+                self.assertNotIn(dim_key, YearlySaleBreakdownService.CUSTOMER_ASSIGNMENT_DIMENSIONS)
+
+    def test_filter_accepts_customer_type_dimensions_and_perspectives(self):
+        """
+        receives no parameters and verifies filter validation and route perspective behavior for new dimensions.
+        returns none after asserting customer assignment versus emitting route filtering for each new dimension.
+        raises assertionerror if any dimension fails form validation or filters the wrong transactions.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        customer_tx = tx_service.read_transactions_by_allowed_customers()
+        route_tx = tx_service.read_transactions_by_allowed_routes()
+
+        for dim_key in ('customertype_productclass_product', 'customertype_customer_productclass_product'):
+            fs = YearlySaleBreakdownFilter(
+                data={'dimension': dim_key, 'route': [self.route_a.id]},
+                queryset=customer_tx,
+            )
+            self.assertTrue(fs.is_valid(), fs.errors)
+            customer_ids = set(fs.qs.values_list('customer_id', flat=True))
+            self.assertEqual(customer_ids, {self.customer_1.id})
+
+        for dim_key in (
+            'customertype_management_route',
+            'management_route_customertype',
+            'management_route_productclass_customertype_customer',
+        ):
+            fs = YearlySaleBreakdownFilter(
+                data={'dimension': dim_key, 'route': [self.route_a.id]},
+                queryset=route_tx,
+            )
+            self.assertTrue(fs.is_valid(), fs.errors)
+            route_ids = set(fs.qs.values_list('route_id', flat=True))
+            self.assertEqual(route_ids, {self.route_a.id})
+            self.assertEqual(set(fs.qs.values_list('customer_id', flat=True)), {self.customer_1.id, self.customer_2.id})
+
+    def test_level_1_customer_type_items_flag_and_aggregates(self):
+        """
+        receives no parameters and verifies level 1 customer type items set is_customer_type and match database sums.
+        returns none after asserting aggregates for multiple customer types across customer and route dimensions.
+        raises assertionerror if item flags or annual totals diverge from direct database aggregates.
+        """
+        ct_chain = CustomerType.objects.create(id='ct_cad', name='Cadena')
+        cust_chain = Customer.objects.create(
+            id='C-004',
+            name='Farmacia Cadena',
+            registration_date=date(2023, 1, 1),
+            customer_type=ct_chain,
+        )
+        CustomerAssignment.objects.create(
+            customer=cust_chain,
+            route=self.route_a,
+            start_date=date(2024, 1, 1),
+            end_date=None,
+        )
+        SaleTransaction.objects.create(
+            doc_id='FAC-4001',
+            sale_date=date(2025, 5, 10),
+            customer=cust_chain,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_paracetamol,
+            net_amount=Decimal('12000.00'),
+            profit=Decimal('3000.00'),
+            cost=Decimal('9000.00'),
+            gross_amount=Decimal('13920.00'),
+            quantity=Decimal('100.00'),
+        )
+
+        tx_service = SaleTransactionsService(user=self.user)
+        service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_customers(),
+            dimension='customertype_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        l1_ids = [row['customer__customer_type_id'] for row in service.get_level_1_queryset()]
+        self.assertEqual(set(l1_ids), {self.customer_type.id, ct_chain.id})
+
+        items = service.get_level_1_items(l1_ids)
+        items_map = {item['id']: item for item in items}
+        self.assertTrue(items_map[self.customer_type.id]['is_customer_type'])
+        self.assertTrue(items_map[ct_chain.id]['is_customer_type'])
+
+        chain_totals = {t['year']: t for t in items_map[ct_chain.id]['totals']}
+        self.assertAlmostEqual(chain_totals[2025]['net'], 12000.0, places=2)
+        self.assertAlmostEqual(chain_totals[2025]['profit'], 3000.0, places=2)
+
+    def test_five_level_and_customer_type_children_aggregates(self):
+        """
+        receives no parameters and verifies child hierarchy traversal up to level 5 for the new dimensions.
+        returns none after asserting level flags, parent filter propagation, and database aggregate parity.
+        raises assertionerror if any level fails to resolve or totals diverge from direct database sums.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        route_service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_routes(),
+            dimension='management_route_productclass_customertype_customer',
+            user=self.user,
+            cleaned_data={},
+        )
+
+        l1_ids = [row['route__business_unit_id'] for row in route_service.get_level_1_queryset()]
+        self.assertIn(self.bu_1.id, l1_ids)
+        self.assertIn(self.bu_2.id, l1_ids)
+
+        l2_routes = route_service.get_level_children(
+            target_level=2,
+            parent_filters={'l1_id': self.bu_1.id, 'parent_node_id': f'n1_{self.bu_1.id}'},
+        )
+        self.assertEqual([r['id'] for r in l2_routes], [self.route_a.id])
+
+        l3_classes = route_service.get_level_children(
+            target_level=3,
+            parent_filters={
+                'l1_id': self.bu_1.id,
+                'l2_id': self.route_a.id,
+                'parent_node_id': f'n1_{self.bu_1.id}_{self.route_a.id}',
+            },
+        )
+        self.assertEqual([c['id'] for c in l3_classes], [self.class_analgesic.id])
+
+        l4_types = route_service.get_level_children(
+            target_level=4,
+            parent_filters={
+                'l1_id': self.bu_1.id,
+                'l2_id': self.route_a.id,
+                'l3_id': self.class_analgesic.id,
+                'parent_node_id': f'n1_{self.bu_1.id}_{self.route_a.id}_{self.class_analgesic.id}',
+            },
+        )
+        self.assertEqual(len(l4_types), 1)
+        self.assertEqual(l4_types[0]['id'], self.customer_type.id)
+        self.assertTrue(l4_types[0]['is_customer_type'])
+        self.assertTrue(l4_types[0]['has_children'])
+        self.assertEqual(l4_types[0]['l4_id'], self.customer_type.id)
+
+        l5_customers = route_service.get_level_children(
+            target_level=5,
+            parent_filters={
+                'l1_id': self.bu_1.id,
+                'l2_id': self.route_a.id,
+                'l3_id': self.class_analgesic.id,
+                'l4_id': self.customer_type.id,
+                'parent_node_id': l4_types[0]['node_id'],
+            },
+        )
+        l5_map = {c['id']: c for c in l5_customers}
+        self.assertEqual(set(l5_map.keys()), {self.customer_1.id, self.customer_2.id})
+        self.assertFalse(l5_map[self.customer_1.id]['has_children'])
+        c1_totals = {t['year']: t for t in l5_map[self.customer_1.id]['totals']}
+        self.assertAlmostEqual(c1_totals[2025]['net'], 15000.0, places=2)
+        c2_totals = {t['year']: t for t in l5_map[self.customer_2.id]['totals']}
+        self.assertAlmostEqual(c2_totals[2024]['net'], 5000.0, places=2)
+
+        ct_mgmt_service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_routes(),
+            dimension='customertype_management_route',
+            user=self.user,
+            cleaned_data={},
+        )
+        l2_mgmt = ct_mgmt_service.get_level_children(
+            target_level=2,
+            parent_filters={'l1_id': self.customer_type.id, 'parent_node_id': f'n1_{self.customer_type.id}'},
+        )
+        self.assertEqual({m['id'] for m in l2_mgmt}, {self.bu_1.id, self.bu_2.id})
+        l3_routes = ct_mgmt_service.get_level_children(
+            target_level=3,
+            parent_filters={
+                'l1_id': self.customer_type.id,
+                'l2_id': self.bu_2.id,
+                'parent_node_id': f'n1_{self.customer_type.id}_{self.bu_2.id}',
+            },
+        )
+        self.assertEqual([r['id'] for r in l3_routes], [self.route_b.id])
+
+        ct_cust_filter = YearlySaleBreakdownFilter(
+            data={'dimension': 'customertype_customer_productclass_product', 'route': [self.route_a.id]},
+            queryset=tx_service.read_transactions_by_allowed_customers(),
+        )
+        self.assertTrue(ct_cust_filter.is_valid(), ct_cust_filter.errors)
+        ct_cust_service = YearlySaleBreakdownService(
+            queryset=ct_cust_filter.qs,
+            dimension='customertype_customer_productclass_product',
+            user=self.user,
+            cleaned_data=ct_cust_filter.form.cleaned_data,
+        )
+        l2_custs = ct_cust_service.get_level_children(
+            target_level=2,
+            parent_filters={'l1_id': self.customer_type.id, 'parent_node_id': f'n1_{self.customer_type.id}'},
+        )
+        self.assertEqual([c['id'] for c in l2_custs], [self.customer_1.id])
+        l4_prods = ct_cust_service.get_level_children(
+            target_level=4,
+            parent_filters={
+                'l1_id': self.customer_type.id,
+                'l2_id': self.customer_1.id,
+                'l3_id': self.class_analgesic.id,
+                'parent_node_id': f'n1_{self.customer_type.id}_{self.customer_1.id}_{self.class_analgesic.id}',
+            },
+        )
+        self.assertEqual({p['id'] for p in l4_prods}, {self.prod_paracetamol.id, self.prod_ibuprofen.id})
+
+    def test_build_period_metrics_thresholds_and_growth(self):
+        """
+        receives no parameters and verifies margin thresholds, growth percentages, and badge classes.
+        returns none after asserting all five margin tiers and positive, negative, and zero growth cases.
+        raises assertionerror if calculated metrics or css classification classes diverge from expectations.
+        """
+        service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        excellent = service._build_period_metrics(net=1000.0, profit=450.0, prev_net=800.0)
+        self.assertEqual(excellent['margin_label'], 'Excelente')
+        self.assertAlmostEqual(excellent['growth'], 25.0, places=2)
+        self.assertIn('emerald', excellent['growth_badge_class'])
+
+        optimal = service._build_period_metrics(net=1000.0, profit=400.0, prev_net=2000.0)
+        self.assertEqual(optimal['margin_label'], 'Óptimo')
+        self.assertAlmostEqual(optimal['growth'], -50.0, places=2)
+        self.assertIn('red', optimal['growth_badge_class'])
+
+        regular = service._build_period_metrics(net=1000.0, profit=370.0, prev_net=None)
+        self.assertEqual(regular['margin_label'], 'Regular')
+        self.assertAlmostEqual(regular['growth'], 0.0, places=2)
+
+        bad = service._build_period_metrics(net=1000.0, profit=350.0, prev_net=0.0)
+        self.assertEqual(bad['margin_label'], 'Malo')
+        self.assertAlmostEqual(bad['growth'], 0.0, places=2)
+
+        very_bad = service._build_period_metrics(net=0.0, profit=0.0, prev_net=500.0)
+        self.assertEqual(very_bad['margin_label'], 'Muy malo')
+        self.assertAlmostEqual(very_bad['growth'], -100.0, places=2)
+
+    def test_expanded_years_normalization_and_active_months(self):
+        """
+        receives no parameters and validates expanded year filtering, active month ranges, and prior december detection.
+        returns none after asserting invalid years are ignored and month filters override default month ranges.
+        raises assertionerror if expanded years, active months, or prior continuity years differ from expectations.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        base_tx_qs = tx_service.read_transactions_by_allowed_customers()
+
+        service = YearlySaleBreakdownService(
+            queryset=base_tx_qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2025, '2024', 2025, 2099, 'bad'],
+        )
+        self.assertEqual(service.expanded_years, [2024, 2025])
+        self.assertEqual(service.expanded_months_by_year[2024], list(range(1, 9)))
+        self.assertEqual(service.expanded_months_by_year[2025], list(range(1, 5)))
+        self.assertEqual(service._get_prev_december_years(), [2024])
+
+        filtered_service = YearlySaleBreakdownService(
+            queryset=base_tx_qs.filter(sale_date__month__in=[2, 4]),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={'months': ['4', '2']},
+            expanded_years=[2025],
+        )
+        self.assertEqual(filtered_service.expanded_years, [2025])
+        self.assertEqual(filtered_service.expanded_months_by_year[2025], [2, 4])
+        self.assertEqual(filtered_service._get_prev_december_years(), [])
+
+    def test_flatten_monthly_totals_mom_and_cross_year_january_growth(self):
+        """
+        receives no parameters and verifies monthly flattening with month over month and december to january growth.
+        returns none after asserting cross-year january continuity only runs when the prior year exists.
+        raises assertionerror if monthly growth percentages or expansion flags diverge from expected values.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        base_tx_qs = tx_service.read_transactions_by_allowed_customers()
+
+        service = YearlySaleBreakdownService(
+            queryset=base_tx_qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2024, 2025],
+        )
+        monthly = service._init_monthly_totals()
+        monthly[(2024, 1)] = {'net': 500.0, 'profit': 200.0}
+        monthly[(2024, 2)] = {'net': 1000.0, 'profit': 400.0}
+        monthly[(2024, 12)] = {'net': 1000.0, 'profit': 400.0}
+        monthly[(2025, 1)] = {'net': 1500.0, 'profit': 600.0}
+        monthly[(2025, 2)] = {'net': 1200.0, 'profit': 480.0}
+        monthly[(2025, 3)] = {'net': 0.0, 'profit': 0.0}
+        monthly[(2025, 4)] = {'net': 600.0, 'profit': 240.0}
+
+        m2024 = {m['month']: m for m in service._flatten_monthly_totals(2024, monthly)}
+        self.assertAlmostEqual(m2024[1]['growth'], 0.0, places=2)
+        self.assertAlmostEqual(m2024[2]['growth'], 100.0, places=2)
+
+        m2025 = {m['month']: m for m in service._flatten_monthly_totals(2025, monthly)}
+        self.assertAlmostEqual(m2025[1]['growth'], 50.0, places=2)
+        self.assertAlmostEqual(m2025[2]['growth'], -20.0, places=2)
+        self.assertAlmostEqual(m2025[3]['growth'], -100.0, places=2)
+        self.assertAlmostEqual(m2025[4]['growth'], 0.0, places=2)
+        self.assertEqual(m2025[1]['month_label'], 'Enero')
+
+        annual = service._init_annual_totals()
+        annual[2024]['net'] = 2500.0
+        annual[2025]['net'] = 3300.0
+        flattened = {t['year']: t for t in service._flatten_annual_totals(annual, monthly)}
+        self.assertTrue(flattened[2025]['is_expanded'])
+        self.assertEqual(len(flattened[2025]['months']), 4)
+
+        only_2025_service = YearlySaleBreakdownService(
+            queryset=base_tx_qs.filter(sale_date__year=2025),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2025],
+        )
+        only_monthly = only_2025_service._init_monthly_totals()
+        only_monthly[(2025, 1)] = {'net': 1500.0, 'profit': 600.0}
+        only_monthly[(2025, 2)] = {'net': 1800.0, 'profit': 720.0}
+        only_m2025 = {m['month']: m for m in only_2025_service._flatten_monthly_totals(2025, only_monthly)}
+        self.assertAlmostEqual(only_m2025[1]['growth'], 0.0, places=2)
+        self.assertAlmostEqual(only_m2025[2]['growth'], 20.0, places=2)
+
+    def test_level_1_items_monthly_breakdown_and_continuity(self):
+        """
+        receives no parameters and verifies level 1 monthly breakdown queries, sum parity, and january continuity.
+        returns none after asserting december to january growth only applies when the prior year is present.
+        raises assertionerror if monthly sums or month over month growth diverge from database transactions.
+        """
+        SaleTransaction.objects.create(
+            doc_id='FAC-1004',
+            sale_date=date(2024, 12, 15),
+            customer=self.customer_1,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_paracetamol,
+            net_amount=Decimal('10000.00'),
+            profit=Decimal('4500.00'),
+            cost=Decimal('5500.00'),
+            gross_amount=Decimal('11600.00'),
+            quantity=Decimal('100.00'),
+        )
+        SaleTransaction.objects.create(
+            doc_id='FAC-1005',
+            sale_date=date(2025, 1, 12),
+            customer=self.customer_1,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_paracetamol,
+            net_amount=Decimal('12000.00'),
+            profit=Decimal('4800.00'),
+            cost=Decimal('7200.00'),
+            gross_amount=Decimal('13920.00'),
+            quantity=Decimal('100.00'),
+        )
+
+        tx_service = SaleTransactionsService(user=self.user)
+        base_qs = tx_service.read_transactions_by_allowed_customers()
+
+        service = YearlySaleBreakdownService(
+            queryset=base_qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2025],
+        )
+        items = service.get_level_1_items([self.customer_1.id])
+        totals_by_year = {t['year']: t for t in items[0]['totals']}
+
+        self.assertFalse(totals_by_year[2024]['is_expanded'])
+        self.assertEqual(totals_by_year[2024]['months'], [])
+        self.assertTrue(totals_by_year[2025]['is_expanded'])
+
+        months_2025 = {m['month']: m for m in totals_by_year[2025]['months']}
+        self.assertAlmostEqual(
+            sum(m['net'] for m in totals_by_year[2025]['months']),
+            totals_by_year[2025]['net'],
+            places=2,
+        )
+        self.assertAlmostEqual(months_2025[1]['net'], 12000.0, places=2)
+        self.assertAlmostEqual(months_2025[1]['growth'], 20.0, places=2)
+        self.assertAlmostEqual(months_2025[2]['net'], 15000.0, places=2)
+        self.assertAlmostEqual(months_2025[2]['growth'], 25.0, places=2)
+
+        only_2025 = YearlySaleBreakdownService(
+            queryset=base_qs.filter(sale_date__year=2025),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2025],
+        )
+        only_items = only_2025.get_level_1_items([self.customer_1.id])
+        only_months = {m['month']: m for m in only_items[0]['totals'][0]['months']}
+        self.assertAlmostEqual(only_months[1]['growth'], 0.0, places=2)
+        self.assertAlmostEqual(only_months[2]['growth'], 25.0, places=2)
+
+    def test_level_children_monthly_breakdown_and_continuity(self):
+        """
+        receives no parameters and verifies lazy loaded child items include monthly metrics and december continuity.
+        returns none after asserting child monthly sums match annual sums and month over month growth rates.
+        raises assertionerror if child monthly aggregates or growth rates differ from database transactions.
+        """
+        SaleTransaction.objects.create(
+            doc_id='FAC-1006',
+            sale_date=date(2024, 12, 20),
+            customer=self.customer_1,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_ibuprofen,
+            net_amount=Decimal('5000.00'),
+            profit=Decimal('2000.00'),
+            cost=Decimal('3000.00'),
+            gross_amount=Decimal('5800.00'),
+            quantity=Decimal('50.00'),
+        )
+        SaleTransaction.objects.create(
+            doc_id='FAC-1007',
+            sale_date=date(2025, 1, 15),
+            customer=self.customer_1,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_ibuprofen,
+            net_amount=Decimal('10000.00'),
+            profit=Decimal('4000.00'),
+            cost=Decimal('6000.00'),
+            gross_amount=Decimal('11600.00'),
+            quantity=Decimal('80.00'),
+        )
+
+        tx_service = SaleTransactionsService(user=self.user)
+        service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_customers(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2025],
+        )
+
+        l2_children = service.get_level_children(
+            target_level=2,
+            parent_filters={'l1_id': self.customer_1.id, 'parent_node_id': f'n1_{self.customer_1.id}'},
+        )
+        analg = next(c for c in l2_children if c['id'] == self.class_analgesic.id)
+        analg_2025 = next(t for t in analg['totals'] if t['year'] == 2025)
+        self.assertTrue(analg_2025['is_expanded'])
+
+        months_map = {m['month']: m for m in analg_2025['months']}
+        self.assertAlmostEqual(
+            sum(m['net'] for m in analg_2025['months']),
+            analg_2025['net'],
+            places=2,
+        )
+        self.assertAlmostEqual(months_map[1]['net'], 10000.0, places=2)
+        self.assertAlmostEqual(months_map[1]['growth'], 100.0, places=2)
+        self.assertAlmostEqual(months_map[2]['net'], 15000.0, places=2)
+        self.assertAlmostEqual(months_map[2]['growth'], 50.0, places=2)
+
+    def test_parse_expanded_years_and_build_year_columns_context(self):
+        """
+        receives no parameters and verifies expanded year query parsing and toggle column descriptor generation.
+        returns none after asserting deduplicated integer parsing, toggle query strings, and dynamic column counts.
+        raises assertionerror if parsed years, toggle urls, or total column counts diverge from expectations.
+        """
+        qd = QueryDict('dimension=customer_productclass_product&expanded_years=2025,2024&expanded_years=bad&expanded_years=2025&page=3&export_format=csv')
+        self.assertEqual(_parse_expanded_years(qd), [2025, 2024])
+
+        tx_service = SaleTransactionsService(user=self.user)
+        service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_customers(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2025],
+        )
+        year_columns, total_columns = _build_year_columns_context(service, qd)
+        cols_map = {c['year']: c for c in year_columns}
+
+        self.assertFalse(cols_map[2024]['is_expanded'])
+        self.assertEqual(cols_map[2024]['months'], [])
+        self.assertIn('expanded_years=2024', cols_map[2024]['toggle_query_string'])
+        self.assertIn('expanded_years=2025', cols_map[2024]['toggle_query_string'])
+        self.assertNotIn('page=', cols_map[2024]['toggle_query_string'])
+        self.assertNotIn('export_format=', cols_map[2024]['toggle_query_string'])
+
+        self.assertTrue(cols_map[2025]['is_expanded'])
+        self.assertEqual(len(cols_map[2025]['months']), 4)
+        self.assertEqual(cols_map[2025]['months'][0]['label'], 'Enero 2025')
+        self.assertNotIn('expanded_years=', cols_map[2025]['toggle_query_string'])
+        self.assertEqual(total_columns, 1 + 2 + 4)
+
+    def test_yearly_sale_breakdown_children_view_level_5_and_expanded_years(self):
+        """
+        receives no parameters and verifies the children view resolves level 5 nodes and propagates expanded years.
+        returns none after asserting level 5 customer items, monthly totals, and preserved expanded_years query string.
+        raises assertionerror if level 4 parent filtering fails or monthly totals are omitted from child items.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_children_view')
+        response = self.client.get(url, {
+            'dimension': 'management_route_productclass_customertype_customer',
+            'level': '5',
+            'l1_id': self.bu_1.id,
+            'l2_id': self.route_a.id,
+            'l3_id': self.class_analgesic.id,
+            'l4_id': self.customer_type.id,
+            'parent_node_id': f'n1_{self.bu_1.id}_{self.route_a.id}_{self.class_analgesic.id}_{self.customer_type.id}',
+            'expanded_years': '2025',
+        })
+        self.assertEqual(response.status_code, 200)
+        items = response.context['items']
+        self.assertEqual({i['id'] for i in items}, {self.customer_1.id, self.customer_2.id})
+        self.assertEqual(response.context['expanded_years'], [2025])
+        self.assertIn('expanded_years=2025', response.context['query_string'])
+        self.assertNotIn('l4_id=', response.context['query_string'])
+
+        c1 = next(i for i in items if i['id'] == self.customer_1.id)
+        t2025 = next(t for t in c1['totals'] if t['year'] == 2025)
+        self.assertTrue(t2025['is_expanded'])
+        self.assertEqual(len(t2025['months']), 4)
+
+    def test_yearly_sale_breakdown_view_expanded_years_and_htmx_table_swap(self):
+        """
+        receives no parameters and verifies expanded_years context and htmx partial routing in yearly_sale_breakdown_view.
+        returns none after asserting full page context, table wrapper htmx swap, and rows only pagination swap.
+        raises assertionerror if expanded headers, query strings, or htmx template routing fail expectations.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_view')
+
+        response = self.client.get(url, {
+            'dimension': 'customer_productclass_product',
+            'expanded_years': '2025',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['expanded_years'], [2025])
+        self.assertEqual(response.context['total_columns'], 7)
+        self.assertIn('expanded_years=2025', response.context['query_string'])
+        self.assertNotIn('expanded_years=', response.context['export_query_string'])
+
+        htmx_table_resp = self.client.get(
+            url,
+            {'dimension': 'customer_productclass_product', 'expanded_years': '2025'},
+            HTTP_HX_REQUEST='true',
+            HTTP_HX_TARGET='yearly-sale-breakdown-table-wrapper',
+        )
+        self.assertEqual(htmx_table_resp.status_code, 200)
+        table_html = htmx_table_resp.content.decode('utf-8')
+        self.assertIn('<table', table_html)
+        self.assertIn('Enero 2025', table_html)
+        self.assertIn('Febrero 2025', table_html)
+        self.assertIn('hx-target="#yearly-sale-breakdown-table-wrapper"', table_html)
+        self.assertNotIn('<!DOCTYPE html>', table_html)
+
+        htmx_rows_resp = self.client.get(
+            url,
+            {'dimension': 'customer_productclass_product', 'expanded_years': '2025'},
+            HTTP_HX_REQUEST='true',
+            HTTP_HX_TARGET='load-more-row-1',
+        )
+        self.assertEqual(htmx_rows_resp.status_code, 200)
+        rows_html = htmx_rows_resp.content.decode('utf-8')
+        self.assertNotIn('<thead', rows_html)
+        self.assertIn('<tr id="row-', rows_html)
+
+    def test_yearly_sale_breakdown_page_renders_expandable_year_headers(self):
+        """
+        receives no parameters and verifies the main breakdown template embeds the htmx expandable table wrapper.
+        returns none after asserting clickable year headers, month headers when expanded, and clean export links.
+        raises assertionerror if wrapper id, htmx toggle attributes, or expanded month columns are missing.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_view')
+        response = self.client.get(url, {
+            'dimension': 'customer_productclass_product',
+            'expanded_years': '2025',
+            'route': [self.route_a.id],
+        })
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode('utf-8')
+        self.assertIn('id="yearly-sale-breakdown-table-wrapper"', html)
+        self.assertIn('hx-target="#yearly-sale-breakdown-table-wrapper"', html)
+        self.assertIn('Año 2024', html)
+        self.assertIn('Año 2025', html)
+        self.assertIn('Enero 2025', html)
+        self.assertIn('Febrero 2025', html)
+        self.assertNotIn('export_format=parquet&amp;dimension=customer_productclass_product&amp;expanded_years=', html)
+
+    def test_level_1_rows_template_renders_monthly_cells_and_customer_type_label(self):
+        """
+        receives no parameters and verifies level 1 rows render aligned monthly cells and clean customer type labels.
+        returns none after asserting exact cell counts per row and omission of id prefix for customer type nodes.
+        raises assertionerror if monthly cells are missing or customer type prefix formatting is incorrect.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_view')
+        response = self.client.get(
+            url,
+            {'dimension': 'customertype_productclass_product', 'expanded_years': '2025'},
+            HTTP_HX_REQUEST='true',
+            HTTP_HX_TARGET='load-more-row-1',
+        )
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode('utf-8')
+        self.assertIn('Independiente', html)
+        self.assertNotIn('CT_IND', html)
+        self.assertEqual(html.count('<td '), 7)
+
+    def test_child_rows_template_renders_level_5_and_monthly_cells(self):
+        """
+        receives no parameters and verifies child rows render l4_id links, level 5 indentation, and monthly cells.
+        returns none after asserting level 4 customer type formatting and level 5 customer cell alignment.
+        raises assertionerror if l4_id links, pl-32 class, or monthly cells are missing from rendered rows.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_children_view')
+
+        l4_resp = self.client.get(url, {
+            'dimension': 'management_route_productclass_customertype_customer',
+            'level': '4',
+            'l1_id': self.bu_1.id,
+            'l2_id': self.route_a.id,
+            'l3_id': self.class_analgesic.id,
+            'parent_node_id': f'n1_{self.bu_1.id}_{self.route_a.id}_{self.class_analgesic.id}',
+            'expanded_years': '2025',
+        })
+        self.assertEqual(l4_resp.status_code, 200)
+        l4_html = l4_resp.content.decode('utf-8')
+        self.assertIn(f'l4_id={self.customer_type.id}', l4_html)
+        self.assertIn('Independiente', l4_html)
+        self.assertNotIn('CT_IND', l4_html)
+        self.assertEqual(l4_html.count('<td '), 7)
+
+        l5_resp = self.client.get(url, {
+            'dimension': 'management_route_productclass_customertype_customer',
+            'level': '5',
+            'l1_id': self.bu_1.id,
+            'l2_id': self.route_a.id,
+            'l3_id': self.class_analgesic.id,
+            'l4_id': self.customer_type.id,
+            'parent_node_id': f'n1_{self.bu_1.id}_{self.route_a.id}_{self.class_analgesic.id}_{self.customer_type.id}',
+            'expanded_years': '2025',
+        })
+        self.assertEqual(l5_resp.status_code, 200)
+        l5_html = l5_resp.content.decode('utf-8')
+        self.assertIn('pl-32', l5_html)
+        self.assertEqual(l5_html.count('<td '), 14)
+
+    def test_export_months_resolver_and_period_values_helper(self):
+        """
+        receives no parameters and verifies export month resolution and seller versus admin metric formatting.
+        returns none after asserting default max month ranges, filtered month overrides, and appended row values.
+        raises assertionerror if resolved month lists or appended export metrics differ from expectations.
+        """
+        service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+        self.assertEqual(
+            exporter._resolve_export_months_by_year([2024, 2025], {2024: 12, 2025: 3}),
+            {2024: list(range(1, 13)), 2025: [1, 2, 3]},
+        )
+
+        admin_row = []
+        exporter._append_period_export_values(admin_row, net=1200.0, profit=540.0, prev_net=1000.0, is_seller=False)
+        self.assertEqual(admin_row, [1200.0, 20.0, 45.0, 'Excelente'])
+
+        seller_row = []
+        exporter._append_period_export_values(seller_row, net=1200.0, profit=540.0, prev_net=1000.0, is_seller=True)
+        self.assertEqual(seller_row, [1200.0, 20.0, 'Excelente'])
+
+        filtered_service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={'months': ['5', '1']},
+        )
+        filtered_exporter = YearlySaleBreakdownExports(breakdown_service=filtered_service)
+        self.assertEqual(
+            filtered_exporter._resolve_export_months_by_year([2025], {2025: 12}),
+            {2025: [1, 5]},
+        )
+
+    def test_exports_always_include_monthly_columns_and_five_level_dimension(self):
+        """
+        receives no parameters and verifies csv, json, and parquet exports always include monthly breakdowns.
+        returns none after asserting monthly headers, december to january continuity, seller mode, and level 5 columns.
+        raises assertionerror if monthly columns, arrow schema types, or growth metrics fail expectations.
+        """
+        SaleTransaction.objects.create(
+            doc_id='FAC-5001',
+            sale_date=date(2024, 12, 18),
+            customer=self.customer_1,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_ibuprofen,
+            net_amount=Decimal('10000.00'),
+            profit=Decimal('4200.00'),
+            cost=Decimal('5800.00'),
+            gross_amount=Decimal('11600.00'),
+            quantity=Decimal('100.00'),
+        )
+        SaleTransaction.objects.create(
+            doc_id='FAC-5002',
+            sale_date=date(2025, 1, 14),
+            customer=self.customer_1,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_ibuprofen,
+            net_amount=Decimal('12000.00'),
+            profit=Decimal('5400.00'),
+            cost=Decimal('6600.00'),
+            gross_amount=Decimal('13920.00'),
+            quantity=Decimal('100.00'),
+        )
+
+        tx_service = SaleTransactionsService(user=self.user)
+        service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_routes(),
+            dimension='management_route_productclass_customertype_customer',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[],
+        )
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+
+        csv_rows = list(csv.reader(io.StringIO(exporter.export_yearly_sale_breakdown_csv(is_seller=False).getvalue().decode('utf-8-sig'))))
+        headers = csv_rows[0]
+        for expected_col in (
+            'Gerencia',
+            'ID Ruta',
+            'Ruta',
+            'ID Clase de Producto',
+            'Clase de Producto',
+            'ID Tipo de Cliente',
+            'Tipo de Cliente',
+            'ID Cliente',
+            'Cliente',
+            'Venta Neta 2024',
+            'Venta Neta Diciembre 2024',
+            'Venta Neta 2025',
+            'Venta Neta Enero 2025',
+            'Crecimiento % Enero 2025',
+            'Venta Neta Febrero 2025',
+            'Crecimiento % Febrero 2025',
+            'Margen % Febrero 2025',
+            'Clasificación Margen Febrero 2025',
+        ):
+            self.assertIn(expected_col, headers)
+
+        records = json.loads(exporter.export_yearly_sale_breakdown_json(is_seller=False).getvalue().decode('utf-8'))
+        c1_record = next(
+            r for r in records
+            if r['ID Cliente'] == self.customer_1.id and r['ID Ruta'] == self.route_a.id
+        )
+        self.assertAlmostEqual(c1_record['Venta Neta Diciembre 2024'], 10000.0, places=2)
+        self.assertAlmostEqual(c1_record['Venta Neta Enero 2025'], 12000.0, places=2)
+        self.assertAlmostEqual(c1_record['Crecimiento % Enero 2025'], 20.0, places=2)
+        self.assertAlmostEqual(c1_record['Venta Neta Febrero 2025'], 15000.0, places=2)
+        self.assertAlmostEqual(c1_record['Crecimiento % Febrero 2025'], 25.0, places=2)
+
+        parquet_table = pq.read_table(exporter.export_yearly_sale_breakdown_parquet(is_seller=False))
+        self.assertEqual(parquet_table.schema.field('Venta Neta Enero 2025').type, pa.float64())
+        self.assertEqual(parquet_table.schema.field('Crecimiento % Enero 2025').type, pa.float64())
+        self.assertEqual(parquet_table.schema.field('Clasificación Margen Enero 2025').type, pa.string())
+
+        seller_records = json.loads(exporter.export_yearly_sale_breakdown_json(is_seller=True).getvalue().decode('utf-8'))
+        self.assertIn('Margen Enero 2025', seller_records[0])
+        self.assertNotIn('Margen % Enero 2025', seller_records[0])
 
 
 class CustomerKpisAgreementsTestCase(TestCase):
