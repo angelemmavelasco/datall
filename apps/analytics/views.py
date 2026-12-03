@@ -562,6 +562,69 @@ def target_achievement_view(request):
 
     return render(request, template, context)
 
+
+def _parse_expanded_years(req_data) -> list[int]:
+    """
+    receives a django querydict or mapping containing optional expanded_years query parameters.
+    returns a deduplicated list of integer years parsed from repeated or comma separated values.
+    raises no errors and skips non numeric entries safely.
+    """
+    raw_values = req_data.getlist('expanded_years') if hasattr(req_data, 'getlist') else req_data.get('expanded_years', [])
+    if isinstance(raw_values, (str, int)):
+        raw_values = [raw_values]
+    parsed = []
+    seen = set()
+    for raw in raw_values:
+        for token in str(raw).split(','):
+            token = token.strip()
+            if token.isdigit():
+                year_int = int(token)
+                if year_int not in seen:
+                    seen.add(year_int)
+                    parsed.append(year_int)
+    return parsed
+
+
+def _build_year_columns_context(breakdown_service: YearlySaleBreakdownService, base_query_dict) -> tuple[list[dict], int]:
+    """
+    receives a yearly sale breakdown service instance and a querydict holding active filter parameters.
+    returns a tuple with expandable year column descriptors including toggle urls and total table column count.
+    raises attributeerror if the provided querydict cannot be copied or encoded.
+    """
+    expanded_set = set(breakdown_service.expanded_years)
+    year_columns = []
+    total_columns = 1
+
+    for year in breakdown_service.sorted_years:
+        is_expanded = year in expanded_set
+        next_expanded = sorted(expanded_set - {year}) if is_expanded else sorted(expanded_set | {year})
+
+        toggle_qd = base_query_dict.copy()
+        for param in ('page', 'export_format', 'expanded_years'):
+            if param in toggle_qd:
+                del toggle_qd[param]
+        if next_expanded:
+            toggle_qd.setlist('expanded_years', [str(y) for y in next_expanded])
+
+        month_numbers = breakdown_service.expanded_months_by_year.get(year, [])
+        month_cols = [
+            {
+                'month': m,
+                'label': f"{YearlySaleBreakdownService.MONTH_NAMES.get(m, str(m))} {year}",
+            }
+            for m in month_numbers
+        ]
+        year_columns.append({
+            'year': year,
+            'is_expanded': is_expanded,
+            'toggle_query_string': toggle_qd.urlencode(),
+            'months': month_cols,
+        })
+        total_columns += 1 + len(month_cols)
+
+    return year_columns, total_columns
+
+
 @login_required
 def yearly_sale_breakdown_view(request):
     """

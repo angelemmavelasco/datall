@@ -13,6 +13,7 @@ from django.contrib.auth import get_user_model
 from django.core.files.storage import FileSystemStorage
 from django.core.management import call_command
 from django.db.models import Q, Sum
+from django.http import QueryDict
 from django.template.loader import render_to_string
 from django.test import TestCase
 from django.urls import reverse
@@ -38,6 +39,7 @@ from apps.analytics.services.customer_kpis import (
 )
 from apps.analytics.management.commands.benchmark_yearly_sale_exports import run_export_benchmark
 from apps.analytics.tasks import generate_yearly_sale_breakdown_report_task
+from apps.analytics.views import _build_year_columns_context, _parse_expanded_years
 from apps.core.models import GeneratedReport
 from apps.customers.models import Customer, CustomerAssignment, CustomerType, CustomerAgreement, CommercialBenefit, AccountsReceivable
 from apps.human_resources.models import BusinessUnit
@@ -1698,6 +1700,39 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertAlmostEqual(months_map[1]['growth'], 100.0, places=2)
         self.assertAlmostEqual(months_map[2]['net'], 15000.0, places=2)
         self.assertAlmostEqual(months_map[2]['growth'], 50.0, places=2)
+
+    def test_parse_expanded_years_and_build_year_columns_context(self):
+        """
+        receives no parameters and verifies expanded year query parsing and toggle column descriptor generation.
+        returns none after asserting deduplicated integer parsing, toggle query strings, and dynamic column counts.
+        raises assertionerror if parsed years, toggle urls, or total column counts diverge from expectations.
+        """
+        qd = QueryDict('dimension=customer_productclass_product&expanded_years=2025,2024&expanded_years=bad&expanded_years=2025&page=3&export_format=csv')
+        self.assertEqual(_parse_expanded_years(qd), [2025, 2024])
+
+        tx_service = SaleTransactionsService(user=self.user)
+        service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_customers(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2025],
+        )
+        year_columns, total_columns = _build_year_columns_context(service, qd)
+        cols_map = {c['year']: c for c in year_columns}
+
+        self.assertFalse(cols_map[2024]['is_expanded'])
+        self.assertEqual(cols_map[2024]['months'], [])
+        self.assertIn('expanded_years=2024', cols_map[2024]['toggle_query_string'])
+        self.assertIn('expanded_years=2025', cols_map[2024]['toggle_query_string'])
+        self.assertNotIn('page=', cols_map[2024]['toggle_query_string'])
+        self.assertNotIn('export_format=', cols_map[2024]['toggle_query_string'])
+
+        self.assertTrue(cols_map[2025]['is_expanded'])
+        self.assertEqual(len(cols_map[2025]['months']), 4)
+        self.assertEqual(cols_map[2025]['months'][0]['label'], 'Enero 2025')
+        self.assertNotIn('expanded_years=', cols_map[2025]['toggle_query_string'])
+        self.assertEqual(total_columns, 1 + 2 + 4)
 
 
 class CustomerKpisAgreementsTestCase(TestCase):
