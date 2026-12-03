@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 from django.db.models import Max, Min, QuerySet, Sum, Q
 from django.utils import timezone
 
-from apps.customers.models import Customer, CustomerAssignment
+from apps.customers.models import Customer, CustomerAssignment, CustomerType
 from apps.human_resources.models import BusinessUnit
 from apps.products.models import Product, ProductClass
 from apps.sales.models import Route
@@ -143,12 +143,93 @@ class YearlySaleBreakdownService:
             'l2_model': Route,
             'l2_label': 'Ruta',
         },
+        'customertype_management_route': {
+            'label': 'Tipo de cliente → Gerencia → Ruta',
+            'perspective': 'routes',
+            'depth': 3,
+            'l1_id': 'customer__customer_type_id',
+            'l1_model': CustomerType,
+            'l1_label': 'Tipo de Cliente',
+            'l2_id': 'route__business_unit_id',
+            'l2_model': BusinessUnit,
+            'l2_label': 'Gerencia',
+            'l3_id': 'route_id',
+            'l3_model': Route,
+            'l3_label': 'Ruta',
+        },
+        'management_route_customertype': {
+            'label': 'Gerencia → Ruta → Tipo de cliente',
+            'perspective': 'routes',
+            'depth': 3,
+            'l1_id': 'route__business_unit_id',
+            'l1_model': BusinessUnit,
+            'l1_label': 'Gerencia',
+            'l2_id': 'route_id',
+            'l2_model': Route,
+            'l2_label': 'Ruta',
+            'l3_id': 'customer__customer_type_id',
+            'l3_model': CustomerType,
+            'l3_label': 'Tipo de Cliente',
+        },
+        'customertype_productclass_product': {
+            'label': 'Tipo de cliente → Clase de producto → Producto',
+            'perspective': 'customers',
+            'depth': 3,
+            'l1_id': 'customer__customer_type_id',
+            'l1_model': CustomerType,
+            'l1_label': 'Tipo de Cliente',
+            'l2_id': 'product_class_id',
+            'l2_model': ProductClass,
+            'l2_label': 'Clase de Producto',
+            'l3_id': 'product_id',
+            'l3_model': Product,
+            'l3_label': 'Producto',
+        },
+        'customertype_customer_productclass_product': {
+            'label': 'Tipo de cliente → Cliente → Clase de producto → Producto',
+            'perspective': 'customers',
+            'depth': 4,
+            'l1_id': 'customer__customer_type_id',
+            'l1_model': CustomerType,
+            'l1_label': 'Tipo de Cliente',
+            'l2_id': 'customer_id',
+            'l2_model': Customer,
+            'l2_label': 'Cliente',
+            'l3_id': 'product_class_id',
+            'l3_model': ProductClass,
+            'l3_label': 'Clase de Producto',
+            'l4_id': 'product_id',
+            'l4_model': Product,
+            'l4_label': 'Producto',
+        },
+        'management_route_productclass_customertype_customer': {
+            'label': 'Gerencia → Ruta → Clase de producto → Tipo de cliente → Cliente',
+            'perspective': 'routes',
+            'depth': 5,
+            'l1_id': 'route__business_unit_id',
+            'l1_model': BusinessUnit,
+            'l1_label': 'Gerencia',
+            'l2_id': 'route_id',
+            'l2_model': Route,
+            'l2_label': 'Ruta',
+            'l3_id': 'product_class_id',
+            'l3_model': ProductClass,
+            'l3_label': 'Clase de Producto',
+            'l4_id': 'customer__customer_type_id',
+            'l4_model': CustomerType,
+            'l4_label': 'Tipo de Cliente',
+            'l5_id': 'customer_id',
+            'l5_model': Customer,
+            'l5_label': 'Cliente',
+        },
     }
 
     CUSTOMER_ASSIGNMENT_DIMENSIONS = (
         'customer_productclass_product',
         'productclass_customer_product',
         'product_customer',
+        'customertype_productclass_product',
+        'customertype_customer_productclass_product',
     )
 
     def __post_init__(self):

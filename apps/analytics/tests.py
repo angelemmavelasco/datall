@@ -1214,6 +1214,29 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertIn('Multi-CSV', output_text)
         self.assertIn('Storage savings vs CSV', output_text)
 
+    def test_customer_type_dimensions_config_and_perspectives(self):
+        """
+        receives no parameters and verifies configuration and perspectives for the five customer type dimensions.
+        returns none after asserting depths, models, and customer assignment perspective rules.
+        raises assertionerror if any dimension configuration key, depth, or perspective is missing.
+        """
+        expected = {
+            'customertype_management_route': ('routes', 3),
+            'management_route_customertype': ('routes', 3),
+            'customertype_productclass_product': ('customers', 3),
+            'customertype_customer_productclass_product': ('customers', 4),
+            'management_route_productclass_customertype_customer': ('routes', 5),
+        }
+        for dim_key, (perspective, depth) in expected.items():
+            self.assertIn(dim_key, YearlySaleBreakdownService.DIMENSION_CONFIG)
+            cfg = YearlySaleBreakdownService.DIMENSION_CONFIG[dim_key]
+            self.assertEqual(cfg['depth'], depth)
+            self.assertEqual(YearlySaleBreakdownService.get_perspective(dim_key), perspective)
+            if perspective == 'customers':
+                self.assertIn(dim_key, YearlySaleBreakdownService.CUSTOMER_ASSIGNMENT_DIMENSIONS)
+            else:
+                self.assertNotIn(dim_key, YearlySaleBreakdownService.CUSTOMER_ASSIGNMENT_DIMENSIONS)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
