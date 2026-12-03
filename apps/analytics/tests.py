@@ -1237,6 +1237,39 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
             else:
                 self.assertNotIn(dim_key, YearlySaleBreakdownService.CUSTOMER_ASSIGNMENT_DIMENSIONS)
 
+    def test_filter_accepts_customer_type_dimensions_and_perspectives(self):
+        """
+        receives no parameters and verifies filter validation and route perspective behavior for new dimensions.
+        returns none after asserting customer assignment versus emitting route filtering for each new dimension.
+        raises assertionerror if any dimension fails form validation or filters the wrong transactions.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        customer_tx = tx_service.read_transactions_by_allowed_customers()
+        route_tx = tx_service.read_transactions_by_allowed_routes()
+
+        for dim_key in ('customertype_productclass_product', 'customertype_customer_productclass_product'):
+            fs = YearlySaleBreakdownFilter(
+                data={'dimension': dim_key, 'route': [self.route_a.id]},
+                queryset=customer_tx,
+            )
+            self.assertTrue(fs.is_valid(), fs.errors)
+            customer_ids = set(fs.qs.values_list('customer_id', flat=True))
+            self.assertEqual(customer_ids, {self.customer_1.id})
+
+        for dim_key in (
+            'customertype_management_route',
+            'management_route_customertype',
+            'management_route_productclass_customertype_customer',
+        ):
+            fs = YearlySaleBreakdownFilter(
+                data={'dimension': dim_key, 'route': [self.route_a.id]},
+                queryset=route_tx,
+            )
+            self.assertTrue(fs.is_valid(), fs.errors)
+            route_ids = set(fs.qs.values_list('route_id', flat=True))
+            self.assertEqual(route_ids, {self.route_a.id})
+            self.assertEqual(set(fs.qs.values_list('customer_id', flat=True)), {self.customer_1.id, self.customer_2.id})
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """

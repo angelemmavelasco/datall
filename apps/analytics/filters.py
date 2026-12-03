@@ -530,6 +530,8 @@ CUSTOMER_ASSIGNMENT_DIMENSIONS = (
     'customer_productclass_product',
     'productclass_customer_product',
     'product_customer',
+    'customertype_productclass_product',
+    'customertype_customer_productclass_product',
 )
 
 
@@ -544,6 +546,11 @@ class YearlySaleBreakdownFilter(django_filters.FilterSet):
         ('product_customer', 'Producto → Cliente'),
         ('product_management', 'Producto → Gerencia'),
         ('product_route', 'Producto → Ruta'),
+        ('customertype_management_route', 'Tipo de cliente → Gerencia → Ruta'),
+        ('management_route_customertype', 'Gerencia → Ruta → Tipo de cliente'),
+        ('customertype_productclass_product', 'Tipo de cliente → Clase de producto → Producto'),
+        ('customertype_customer_productclass_product', 'Tipo de cliente → Cliente → Clase de producto → Producto'),
+        ('management_route_productclass_customertype_customer', 'Gerencia → Ruta → Clase de producto → Tipo de cliente → Cliente'),
     ]
 
     MONTH_CHOICES = [
