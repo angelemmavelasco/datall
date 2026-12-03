@@ -1851,6 +1851,46 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertNotIn('CT_IND', html)
         self.assertEqual(html.count('<td '), 7)
 
+    def test_child_rows_template_renders_level_5_and_monthly_cells(self):
+        """
+        receives no parameters and verifies child rows render l4_id links, level 5 indentation, and monthly cells.
+        returns none after asserting level 4 customer type formatting and level 5 customer cell alignment.
+        raises assertionerror if l4_id links, pl-32 class, or monthly cells are missing from rendered rows.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_children_view')
+
+        l4_resp = self.client.get(url, {
+            'dimension': 'management_route_productclass_customertype_customer',
+            'level': '4',
+            'l1_id': self.bu_1.id,
+            'l2_id': self.route_a.id,
+            'l3_id': self.class_analgesic.id,
+            'parent_node_id': f'n1_{self.bu_1.id}_{self.route_a.id}_{self.class_analgesic.id}',
+            'expanded_years': '2025',
+        })
+        self.assertEqual(l4_resp.status_code, 200)
+        l4_html = l4_resp.content.decode('utf-8')
+        self.assertIn(f'l4_id={self.customer_type.id}', l4_html)
+        self.assertIn('Independiente', l4_html)
+        self.assertNotIn('CT_IND', l4_html)
+        self.assertEqual(l4_html.count('<td '), 7)
+
+        l5_resp = self.client.get(url, {
+            'dimension': 'management_route_productclass_customertype_customer',
+            'level': '5',
+            'l1_id': self.bu_1.id,
+            'l2_id': self.route_a.id,
+            'l3_id': self.class_analgesic.id,
+            'l4_id': self.customer_type.id,
+            'parent_node_id': f'n1_{self.bu_1.id}_{self.route_a.id}_{self.class_analgesic.id}_{self.customer_type.id}',
+            'expanded_years': '2025',
+        })
+        self.assertEqual(l5_resp.status_code, 200)
+        l5_html = l5_resp.content.decode('utf-8')
+        self.assertIn('pl-32', l5_html)
+        self.assertEqual(l5_html.count('<td '), 14)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
