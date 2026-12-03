@@ -25,6 +25,21 @@ class YearlySaleBreakdownService:
     dimension_config: dict[str, Any] = field(init=False)
     sorted_years: list[int] = field(default_factory=list, init=False)
 
+    MONTH_NAMES = {
+        1: 'Enero',
+        2: 'Febrero',
+        3: 'Marzo',
+        4: 'Abril',
+        5: 'Mayo',
+        6: 'Junio',
+        7: 'Julio',
+        8: 'Agosto',
+        9: 'Septiembre',
+        10: 'Octubre',
+        11: 'Noviembre',
+        12: 'Diciembre',
+    }
+
     DIMENSION_CONFIG = {
         'customer_productclass_product': {
             'label': 'Cliente → Clase de producto → Producto',
@@ -315,57 +330,70 @@ class YearlySaleBreakdownService:
             target[y]['net'] += source[y]['net']
             target[y]['profit'] += source[y]['profit']
 
+    def _build_period_metrics(
+        self, net: float, profit: float, prev_net: float | None
+    ) -> dict[str, Any]:
+        """
+        receives net sales, profit amount, and optional previous period net sales.
+        returns a dictionary containing rounded metrics, margin classification, and badge css classes.
+        raises typeerror if non numeric values are provided for net or profit calculations.
+        """
+        margin = (profit / net * 100.0) if net > 0 else 0.0
+        if prev_net is not None and prev_net > 0:
+            growth = (net - prev_net) / prev_net * 100.0
+        else:
+            growth = 0.0
+
+        if margin >= 43:
+            margin_label = 'Excelente'
+            margin_class = 'text-emerald-600'
+        elif margin >= 40:
+            margin_label = 'Óptimo'
+            margin_class = 'text-emerald-500'
+        elif margin >= 37:
+            margin_label = 'Regular'
+            margin_class = 'text-yellow-500'
+        elif margin >= 35:
+            margin_label = 'Malo'
+            margin_class = 'text-red-500'
+        else:
+            margin_label = 'Muy malo'
+            margin_class = 'text-red-500'
+
+        if growth > 0:
+            growth_badge_class = 'border border-emerald-500 text-emerald-500 bg-emerald-500/10'
+        elif growth < 0:
+            growth_badge_class = 'border border-red-500 text-red-500 bg-red-500/10'
+        else:
+            growth_badge_class = 'border border-border text-muted bg-page'
+
+        return {
+            'net': round(net, 2),
+            'profit': round(profit, 2),
+            'margin': round(margin, 2),
+            'growth': round(growth, 2),
+            'margin_label': margin_label,
+            'margin_class': margin_class,
+            'growth_badge_class': growth_badge_class,
+        }
+
     def _flatten_annual_totals(
         self, totals_dict: dict[int, dict[str, float]]
     ) -> list[dict[str, Any]]:
+        """
+        receives a mapping of years to aggregated net and profit dictionaries.
+        returns an ordered list of annual metric dictionaries with year over year growth.
+        raises keyerror if a sorted year is absent from the provided totals dictionary.
+        """
         result = []
         prev_net = None
 
         for y in self.sorted_years:
             net = totals_dict[y]['net']
             profit = totals_dict[y]['profit']
-
-            margin = (profit / net * 100.0) if net > 0 else 0.0
-            if prev_net is not None and prev_net > 0:
-                growth = (net - prev_net) / prev_net * 100.0
-            else:
-                growth = 0.0
-
-            if margin >= 43:
-                margin_label = 'Excelente'
-                margin_class = 'text-emerald-600'
-            elif margin >= 40:
-                margin_label = 'Óptimo'
-                margin_class = 'text-emerald-500'
-            elif margin >= 37:
-                margin_label = 'Regular'
-                margin_class = 'text-yellow-500'
-            elif margin >= 35:
-                margin_label = 'Malo'
-                margin_class = 'text-red-500'
-            else:
-                margin_label = 'Muy malo'
-                margin_class = 'text-red-500'
-
-            if growth > 0:
-                growth_badge_class = 'border border-emerald-500 text-emerald-500 bg-emerald-500/10'
-            elif growth < 0:
-                growth_badge_class = 'border border-red-500 text-red-500 bg-red-500/10'
-            else:
-                growth_badge_class = 'border border-border text-muted bg-page'
-
-            result.append(
-                {
-                    'year': y,
-                    'net': round(net, 2),
-                    'profit': round(profit, 2),
-                    'margin': round(margin, 2),
-                    'growth': round(growth, 2),
-                    'margin_label': margin_label,
-                    'margin_class': margin_class,
-                    'growth_badge_class': growth_badge_class,
-                }
-            )
+            metrics = self._build_period_metrics(net=net, profit=profit, prev_net=prev_net)
+            metrics['year'] = y
+            result.append(metrics)
             prev_net = net
 
         return result

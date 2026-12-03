@@ -1438,6 +1438,40 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         )
         self.assertEqual({p['id'] for p in l4_prods}, {self.prod_paracetamol.id, self.prod_ibuprofen.id})
 
+    def test_build_period_metrics_thresholds_and_growth(self):
+        """
+        receives no parameters and verifies margin thresholds, growth percentages, and badge classes.
+        returns none after asserting all five margin tiers and positive, negative, and zero growth cases.
+        raises assertionerror if calculated metrics or css classification classes diverge from expectations.
+        """
+        service = YearlySaleBreakdownService(
+            queryset=SaleTransaction.objects.none(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+        )
+        excellent = service._build_period_metrics(net=1000.0, profit=450.0, prev_net=800.0)
+        self.assertEqual(excellent['margin_label'], 'Excelente')
+        self.assertAlmostEqual(excellent['growth'], 25.0, places=2)
+        self.assertIn('emerald', excellent['growth_badge_class'])
+
+        optimal = service._build_period_metrics(net=1000.0, profit=400.0, prev_net=2000.0)
+        self.assertEqual(optimal['margin_label'], 'Óptimo')
+        self.assertAlmostEqual(optimal['growth'], -50.0, places=2)
+        self.assertIn('red', optimal['growth_badge_class'])
+
+        regular = service._build_period_metrics(net=1000.0, profit=370.0, prev_net=None)
+        self.assertEqual(regular['margin_label'], 'Regular')
+        self.assertAlmostEqual(regular['growth'], 0.0, places=2)
+
+        bad = service._build_period_metrics(net=1000.0, profit=350.0, prev_net=0.0)
+        self.assertEqual(bad['margin_label'], 'Malo')
+        self.assertAlmostEqual(bad['growth'], 0.0, places=2)
+
+        very_bad = service._build_period_metrics(net=0.0, profit=0.0, prev_net=500.0)
+        self.assertEqual(very_bad['margin_label'], 'Muy malo')
+        self.assertAlmostEqual(very_bad['growth'], -100.0, places=2)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
