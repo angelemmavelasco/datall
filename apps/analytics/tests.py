@@ -1808,6 +1808,29 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertNotIn('<thead', rows_html)
         self.assertIn('<tr id="row-', rows_html)
 
+    def test_yearly_sale_breakdown_page_renders_expandable_year_headers(self):
+        """
+        receives no parameters and verifies the main breakdown template embeds the htmx expandable table wrapper.
+        returns none after asserting clickable year headers, month headers when expanded, and clean export links.
+        raises assertionerror if wrapper id, htmx toggle attributes, or expanded month columns are missing.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_view')
+        response = self.client.get(url, {
+            'dimension': 'customer_productclass_product',
+            'expanded_years': '2025',
+            'route': [self.route_a.id],
+        })
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode('utf-8')
+        self.assertIn('id="yearly-sale-breakdown-table-wrapper"', html)
+        self.assertIn('hx-target="#yearly-sale-breakdown-table-wrapper"', html)
+        self.assertIn('Año 2024', html)
+        self.assertIn('Año 2025', html)
+        self.assertIn('Enero 2025', html)
+        self.assertIn('Febrero 2025', html)
+        self.assertNotIn('export_format=parquet&amp;dimension=customer_productclass_product&amp;expanded_years=', html)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
