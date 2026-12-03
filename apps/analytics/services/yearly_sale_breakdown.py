@@ -510,7 +510,9 @@ class YearlySaleBreakdownService:
         if target_level == 2:
             limit = 100 if depth >= 3 else 50
         elif target_level == 3:
-            limit = 50 if depth >= 4 else 50
+            limit = 50
+        elif target_level == 4:
+            limit = 50 if depth >= 5 else 25
         else:
             limit = 25
 
@@ -527,6 +529,7 @@ class YearlySaleBreakdownService:
         is_product = 'product' in target_id_field and target_model == Product
         is_class = target_model == ProductClass
         is_management = target_model == BusinessUnit
+        is_customer_type = target_model == CustomerType
 
         parent_node_id = parent_filters.get('parent_node_id', '')
 
@@ -555,6 +558,7 @@ class YearlySaleBreakdownService:
                 'is_product': is_product,
                 'is_class': is_class,
                 'is_management': is_management,
+                'is_customer_type': is_customer_type,
                 'level': target_level,
                 'next_level': target_level + 1,
                 'depth': depth,
@@ -569,6 +573,8 @@ class YearlySaleBreakdownService:
                 item_data['l2_id'] = c_id if target_level == 2 else parent_filters.get('l2_id')
             if target_level >= 3:
                 item_data['l3_id'] = c_id if target_level == 3 else parent_filters.get('l3_id')
+            if target_level >= 4:
+                item_data['l4_id'] = c_id if target_level == 4 else parent_filters.get('l4_id')
 
             result.append(item_data)
 
@@ -591,6 +597,7 @@ class YearlySaleBreakdownService:
                 'is_product': is_product,
                 'is_class': is_class,
                 'is_management': is_management,
+                'is_customer_type': is_customer_type,
                 'level': target_level,
                 'next_level': target_level + 1,
                 'depth': depth,

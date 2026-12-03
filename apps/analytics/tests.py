@@ -1323,6 +1323,121 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertAlmostEqual(chain_totals[2025]['net'], 12000.0, places=2)
         self.assertAlmostEqual(chain_totals[2025]['profit'], 3000.0, places=2)
 
+    def test_five_level_and_customer_type_children_aggregates(self):
+        """
+        receives no parameters and verifies child hierarchy traversal up to level 5 for the new dimensions.
+        returns none after asserting level flags, parent filter propagation, and database aggregate parity.
+        raises assertionerror if any level fails to resolve or totals diverge from direct database sums.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        route_service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_routes(),
+            dimension='management_route_productclass_customertype_customer',
+            user=self.user,
+            cleaned_data={},
+        )
+
+        l1_ids = [row['route__business_unit_id'] for row in route_service.get_level_1_queryset()]
+        self.assertIn(self.bu_1.id, l1_ids)
+        self.assertIn(self.bu_2.id, l1_ids)
+
+        l2_routes = route_service.get_level_children(
+            target_level=2,
+            parent_filters={'l1_id': self.bu_1.id, 'parent_node_id': f'n1_{self.bu_1.id}'},
+        )
+        self.assertEqual([r['id'] for r in l2_routes], [self.route_a.id])
+
+        l3_classes = route_service.get_level_children(
+            target_level=3,
+            parent_filters={
+                'l1_id': self.bu_1.id,
+                'l2_id': self.route_a.id,
+                'parent_node_id': f'n1_{self.bu_1.id}_{self.route_a.id}',
+            },
+        )
+        self.assertEqual([c['id'] for c in l3_classes], [self.class_analgesic.id])
+
+        l4_types = route_service.get_level_children(
+            target_level=4,
+            parent_filters={
+                'l1_id': self.bu_1.id,
+                'l2_id': self.route_a.id,
+                'l3_id': self.class_analgesic.id,
+                'parent_node_id': f'n1_{self.bu_1.id}_{self.route_a.id}_{self.class_analgesic.id}',
+            },
+        )
+        self.assertEqual(len(l4_types), 1)
+        self.assertEqual(l4_types[0]['id'], self.customer_type.id)
+        self.assertTrue(l4_types[0]['is_customer_type'])
+        self.assertTrue(l4_types[0]['has_children'])
+        self.assertEqual(l4_types[0]['l4_id'], self.customer_type.id)
+
+        l5_customers = route_service.get_level_children(
+            target_level=5,
+            parent_filters={
+                'l1_id': self.bu_1.id,
+                'l2_id': self.route_a.id,
+                'l3_id': self.class_analgesic.id,
+                'l4_id': self.customer_type.id,
+                'parent_node_id': l4_types[0]['node_id'],
+            },
+        )
+        l5_map = {c['id']: c for c in l5_customers}
+        self.assertEqual(set(l5_map.keys()), {self.customer_1.id, self.customer_2.id})
+        self.assertFalse(l5_map[self.customer_1.id]['has_children'])
+        c1_totals = {t['year']: t for t in l5_map[self.customer_1.id]['totals']}
+        self.assertAlmostEqual(c1_totals[2025]['net'], 15000.0, places=2)
+        c2_totals = {t['year']: t for t in l5_map[self.customer_2.id]['totals']}
+        self.assertAlmostEqual(c2_totals[2024]['net'], 5000.0, places=2)
+
+        ct_mgmt_service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_routes(),
+            dimension='customertype_management_route',
+            user=self.user,
+            cleaned_data={},
+        )
+        l2_mgmt = ct_mgmt_service.get_level_children(
+            target_level=2,
+            parent_filters={'l1_id': self.customer_type.id, 'parent_node_id': f'n1_{self.customer_type.id}'},
+        )
+        self.assertEqual({m['id'] for m in l2_mgmt}, {self.bu_1.id, self.bu_2.id})
+        l3_routes = ct_mgmt_service.get_level_children(
+            target_level=3,
+            parent_filters={
+                'l1_id': self.customer_type.id,
+                'l2_id': self.bu_2.id,
+                'parent_node_id': f'n1_{self.customer_type.id}_{self.bu_2.id}',
+            },
+        )
+        self.assertEqual([r['id'] for r in l3_routes], [self.route_b.id])
+
+        ct_cust_filter = YearlySaleBreakdownFilter(
+            data={'dimension': 'customertype_customer_productclass_product', 'route': [self.route_a.id]},
+            queryset=tx_service.read_transactions_by_allowed_customers(),
+        )
+        self.assertTrue(ct_cust_filter.is_valid(), ct_cust_filter.errors)
+        ct_cust_service = YearlySaleBreakdownService(
+            queryset=ct_cust_filter.qs,
+            dimension='customertype_customer_productclass_product',
+            user=self.user,
+            cleaned_data=ct_cust_filter.form.cleaned_data,
+        )
+        l2_custs = ct_cust_service.get_level_children(
+            target_level=2,
+            parent_filters={'l1_id': self.customer_type.id, 'parent_node_id': f'n1_{self.customer_type.id}'},
+        )
+        self.assertEqual([c['id'] for c in l2_custs], [self.customer_1.id])
+        l4_prods = ct_cust_service.get_level_children(
+            target_level=4,
+            parent_filters={
+                'l1_id': self.customer_type.id,
+                'l2_id': self.customer_1.id,
+                'l3_id': self.class_analgesic.id,
+                'parent_node_id': f'n1_{self.customer_type.id}_{self.customer_1.id}_{self.class_analgesic.id}',
+            },
+        )
+        self.assertEqual({p['id'] for p in l4_prods}, {self.prod_paracetamol.id, self.prod_ibuprofen.id})
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
