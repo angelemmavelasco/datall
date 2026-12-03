@@ -1304,15 +1304,16 @@ class YearlySaleBreakdownExports:
     ) -> tuple[list[str], list[list[Any]], list[str]]:
         """
         receives a boolean indicating whether seller margin rules apply to the export columns.
-        returns a tuple with column headers, ordered flat data rows, and column type markers.
+        returns a tuple with annual and monthly headers, ordered flat rows, and column type markers.
         raises databaseerror or keyerror if queryset aggregation or dimension lookup fails.
         """
         config = self.breakdown_service.dimension_config
         depth = config['depth']
         years = self.breakdown_service.sorted_years
+        years_set = set(years)
 
         level_keys = [config[f'l{i}_id'] for i in range(1, depth + 1)]
-        group_fields = [*level_keys, 'sale_date__year']
+        group_fields = [*level_keys, 'sale_date__year', 'sale_date__month']
 
         data_list = (
             self.breakdown_service.queryset
@@ -1327,23 +1328,37 @@ class YearlySaleBreakdownExports:
         combos: dict[tuple, dict[int, dict[str, float]]] = defaultdict(
             lambda: {y: {'net': 0.0, 'profit': 0.0} for y in years}
         )
+        monthly_combos: dict[tuple, dict[tuple[int, int], dict[str, float]]] = defaultdict(dict)
         combo_total_net: dict[tuple, float] = defaultdict(float)
         level_ids = {i: set() for i in range(1, depth + 1)}
+        max_month_by_year: dict[int, int] = {}
 
         for row in data_list:
             combo_key = tuple(row[k] for k in level_keys)
             y = row['sale_date__year']
-            if y in years:
+            m = row['sale_date__month']
+            if y in years_set and m is not None:
                 net = float(row['total_net'] or 0.0)
                 profit = float(row['total_profit'] or 0.0)
                 combos[combo_key][y]['net'] += net
                 combos[combo_key][y]['profit'] += profit
                 combo_total_net[combo_key] += net
 
+                month_bucket = monthly_combos[combo_key].setdefault(
+                    (y, m), {'net': 0.0, 'profit': 0.0}
+                )
+                month_bucket['net'] += net
+                month_bucket['profit'] += profit
+
+                if m > max_month_by_year.get(y, 0):
+                    max_month_by_year[y] = m
+
                 for i, k in enumerate(level_keys, start=1):
                     val = row[k]
                     if val is not None:
                         level_ids[i].add(val)
+
+        months_by_year = self._resolve_export_months_by_year(years, max_month_by_year)
 
         names_map: dict[int, dict[Any, str]] = {}
         customer_assignment_map: dict[str, dict[str, str]] = {}
@@ -1407,6 +1422,19 @@ class YearlySaleBreakdownExports:
                 headers.append(f'Clasificación Margen {y}')
                 column_types.extend(['float', 'string'])
 
+            for m in months_by_year.get(y, []):
+                month_name = YearlySaleBreakdownService.MONTH_NAMES.get(m, str(m))
+                headers.append(f'Venta Neta {month_name} {y}')
+                headers.append(f'Crecimiento % {month_name} {y}')
+                column_types.extend(['float', 'float'])
+                if is_seller:
+                    headers.append(f'Margen {month_name} {y}')
+                    column_types.append('string')
+                else:
+                    headers.append(f'Margen % {month_name} {y}')
+                    headers.append(f'Clasificación Margen {month_name} {y}')
+                    column_types.extend(['float', 'string'])
+
         sorted_combos = sorted(combos.items(), key=lambda x: combo_total_net[x[0]], reverse=True)
         rows: list[list[Any]] = []
 
@@ -1437,33 +1465,37 @@ class YearlySaleBreakdownExports:
                         name_str.title() if name_str else '',
                     ])
 
+            combo_months = monthly_combos[combo_key]
             prev_net = None
             for y in years:
                 net = totals[y]['net']
                 profit = totals[y]['profit']
-                margin = (profit / net * 100.0) if net > 0 else 0.0
-                if prev_net is not None and prev_net > 0:
-                    growth = (net - prev_net) / prev_net * 100.0
-                else:
-                    growth = 0.0
-
-                if margin >= 43:
-                    m_label = 'Excelente'
-                elif margin >= 40:
-                    m_label = 'Óptimo'
-                elif margin >= 37:
-                    m_label = 'Regular'
-                elif margin >= 35:
-                    m_label = 'Malo'
-                else:
-                    m_label = 'Muy malo'
-
-                if is_seller:
-                    row_data.extend([round(net, 2), round(growth, 2), m_label])
-                else:
-                    row_data.extend([round(net, 2), round(growth, 2), round(margin, 2), m_label])
-
+                self._append_period_export_values(
+                    row_data=row_data,
+                    net=net,
+                    profit=profit,
+                    prev_net=prev_net,
+                    is_seller=is_seller,
+                )
                 prev_net = net
+
+                year_months = months_by_year.get(y, [])
+                prev_month_net: float | None = None
+                if year_months and year_months[0] == 1 and (y - 1) in years_set:
+                    prev_month_net = combo_months.get((y - 1, 12), {}).get('net', 0.0)
+
+                for m in year_months:
+                    m_bucket = combo_months.get((y, m), {'net': 0.0, 'profit': 0.0})
+                    m_net = m_bucket['net']
+                    m_profit = m_bucket['profit']
+                    self._append_period_export_values(
+                        row_data=row_data,
+                        net=m_net,
+                        profit=m_profit,
+                        prev_net=prev_month_net,
+                        is_seller=is_seller,
+                    )
+                    prev_month_net = m_net
 
             rows.append(row_data)
 

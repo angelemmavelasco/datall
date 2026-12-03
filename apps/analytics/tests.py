@@ -1929,6 +1929,95 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
             {2025: [1, 5]},
         )
 
+    def test_exports_always_include_monthly_columns_and_five_level_dimension(self):
+        """
+        receives no parameters and verifies csv, json, and parquet exports always include monthly breakdowns.
+        returns none after asserting monthly headers, december to january continuity, seller mode, and level 5 columns.
+        raises assertionerror if monthly columns, arrow schema types, or growth metrics fail expectations.
+        """
+        SaleTransaction.objects.create(
+            doc_id='FAC-5001',
+            sale_date=date(2024, 12, 18),
+            customer=self.customer_1,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_ibuprofen,
+            net_amount=Decimal('10000.00'),
+            profit=Decimal('4200.00'),
+            cost=Decimal('5800.00'),
+            gross_amount=Decimal('11600.00'),
+            quantity=Decimal('100.00'),
+        )
+        SaleTransaction.objects.create(
+            doc_id='FAC-5002',
+            sale_date=date(2025, 1, 14),
+            customer=self.customer_1,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_ibuprofen,
+            net_amount=Decimal('12000.00'),
+            profit=Decimal('5400.00'),
+            cost=Decimal('6600.00'),
+            gross_amount=Decimal('13920.00'),
+            quantity=Decimal('100.00'),
+        )
+
+        tx_service = SaleTransactionsService(user=self.user)
+        service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_routes(),
+            dimension='management_route_productclass_customertype_customer',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[],
+        )
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+
+        csv_rows = list(csv.reader(io.StringIO(exporter.export_yearly_sale_breakdown_csv(is_seller=False).getvalue().decode('utf-8-sig'))))
+        headers = csv_rows[0]
+        for expected_col in (
+            'Gerencia',
+            'ID Ruta',
+            'Ruta',
+            'ID Clase de Producto',
+            'Clase de Producto',
+            'ID Tipo de Cliente',
+            'Tipo de Cliente',
+            'ID Cliente',
+            'Cliente',
+            'Venta Neta 2024',
+            'Venta Neta Diciembre 2024',
+            'Venta Neta 2025',
+            'Venta Neta Enero 2025',
+            'Crecimiento % Enero 2025',
+            'Venta Neta Febrero 2025',
+            'Crecimiento % Febrero 2025',
+            'Margen % Febrero 2025',
+            'Clasificación Margen Febrero 2025',
+        ):
+            self.assertIn(expected_col, headers)
+
+        records = json.loads(exporter.export_yearly_sale_breakdown_json(is_seller=False).getvalue().decode('utf-8'))
+        c1_record = next(
+            r for r in records
+            if r['ID Cliente'] == self.customer_1.id and r['ID Ruta'] == self.route_a.id
+        )
+        self.assertAlmostEqual(c1_record['Venta Neta Diciembre 2024'], 10000.0, places=2)
+        self.assertAlmostEqual(c1_record['Venta Neta Enero 2025'], 12000.0, places=2)
+        self.assertAlmostEqual(c1_record['Crecimiento % Enero 2025'], 20.0, places=2)
+        self.assertAlmostEqual(c1_record['Venta Neta Febrero 2025'], 15000.0, places=2)
+        self.assertAlmostEqual(c1_record['Crecimiento % Febrero 2025'], 25.0, places=2)
+
+        parquet_table = pq.read_table(exporter.export_yearly_sale_breakdown_parquet(is_seller=False))
+        self.assertEqual(parquet_table.schema.field('Venta Neta Enero 2025').type, pa.float64())
+        self.assertEqual(parquet_table.schema.field('Crecimiento % Enero 2025').type, pa.float64())
+        self.assertEqual(parquet_table.schema.field('Clasificación Margen Enero 2025').type, pa.string())
+
+        seller_records = json.loads(exporter.export_yearly_sale_breakdown_json(is_seller=True).getvalue().decode('utf-8'))
+        self.assertIn('Margen Enero 2025', seller_records[0])
+        self.assertNotIn('Margen % Enero 2025', seller_records[0])
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
