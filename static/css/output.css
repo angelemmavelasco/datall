@@ -958,6 +958,9 @@
   .min-w-\[160px\] {
     min-width: 160px;
   }
+  .min-w-\[165px\] {
+    min-width: 165px;
+  }
   .min-w-\[180px\] {
     min-width: 180px;
   }
@@ -1676,6 +1679,12 @@
       background-color: color-mix(in oklab, var(--theme-hover) 10%, transparent);
     }
   }
+  .bg-hover\/15 {
+    background-color: var(--theme-hover);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--theme-hover) 15%, transparent);
+    }
+  }
   .bg-hover\/20 {
     background-color: var(--theme-hover);
     @supports (color: color-mix(in lab, red, red)) {
@@ -1895,6 +1904,9 @@
   .py-50 {
     padding-block: calc(var(--spacing) * 50);
   }
+  .py-\[0\.5px\] {
+    padding-block: 0.5px;
+  }
   .py-\[1px\] {
     padding-block: 1px;
   }
@@ -2032,6 +2044,9 @@
   .text-xs {
     font-size: var(--text-xs);
     line-height: var(--tw-leading, var(--text-xs--line-height));
+  }
+  .text-\[8px\] {
+    font-size: 8px;
   }
   .text-\[9px\] {
     font-size: 9px;
@@ -2180,6 +2195,12 @@
   .text-page {
     color: var(--theme-page);
   }
+  .text-page\/80 {
+    color: var(--theme-page);
+    @supports (color: color-mix(in lab, red, red)) {
+      color: color-mix(in oklab, var(--theme-page) 80%, transparent);
+    }
+  }
   .text-pink-500 {
     color: var(--color-pink-500);
   }
@@ -2235,6 +2256,18 @@
     color: var(--theme-title);
     @supports (color: color-mix(in lab, red, red)) {
       color: color-mix(in oklab, var(--theme-title) 70%, transparent);
+    }
+  }
+  .text-title\/80 {
+    color: var(--theme-title);
+    @supports (color: color-mix(in lab, red, red)) {
+      color: color-mix(in oklab, var(--theme-title) 80%, transparent);
+    }
+  }
+  .text-title\/85 {
+    color: var(--theme-title);
+    @supports (color: color-mix(in lab, red, red)) {
+      color: color-mix(in oklab, var(--theme-title) 85%, transparent);
     }
   }
   .text-title\/90 {
