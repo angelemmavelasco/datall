@@ -707,6 +707,29 @@ class YearlySaleBreakdownService:
                 child_totals[c_id][y]['profit'] += profit
                 child_net_sum[c_id] += net
 
+        child_monthly_totals: dict[Any, dict[tuple[int, int], dict[str, float]]] | None = None
+        if self.expanded_years:
+            child_monthly_totals = defaultdict(self._init_monthly_totals)
+            monthly_data = (
+                self.queryset
+                .filter(**tx_filters)
+                .filter(self._build_monthly_period_q())
+                .values(target_id_field, 'sale_date__year', 'sale_date__month')
+                .annotate(
+                    total_net=Sum('net_amount'),
+                    total_profit=Sum('profit'),
+                )
+                .order_by()
+            )
+            for row in monthly_data:
+                c_id = row.get(target_id_field)
+                if c_id is None:
+                    continue
+                period_key = (row.get('sale_date__year'), row.get('sale_date__month'))
+                if period_key in child_monthly_totals[c_id]:
+                    child_monthly_totals[c_id][period_key]['net'] += float(row.get('total_net') or 0.0)
+                    child_monthly_totals[c_id][period_key]['profit'] += float(row.get('total_profit') or 0.0)
+
         sorted_children = sorted(child_net_sum.items(), key=lambda x: x[1], reverse=True)
 
         if target_level == 2:
@@ -769,7 +792,10 @@ class YearlySaleBreakdownService:
                 'parent_node_id': parent_node_id,
                 'ancestor_classes': ancestor_classes,
                 'l1_id': parent_filters.get('l1_id'),
-                'totals': self._flatten_annual_totals(child_totals[c_id]),
+                'totals': self._flatten_annual_totals(
+                    child_totals[c_id],
+                    child_monthly_totals[c_id] if child_monthly_totals is not None else None,
+                ),
             }
             if target_level >= 2:
                 item_data['l2_id'] = c_id if target_level == 2 else parent_filters.get('l2_id')
@@ -782,8 +808,13 @@ class YearlySaleBreakdownService:
 
         if other_pairs:
             other_totals = self._init_annual_totals()
+            other_monthly_totals = (
+                self._init_monthly_totals() if child_monthly_totals is not None else None
+            )
             for o_id, _ in other_pairs:
                 self._add_annual_totals(other_totals, child_totals[o_id])
+                if other_monthly_totals is not None:
+                    self._add_monthly_totals(other_monthly_totals, child_monthly_totals[o_id])
 
             label_otros = (
                 'OTROS PRODUCTOS'
@@ -807,7 +838,7 @@ class YearlySaleBreakdownService:
                 'node_id': node_id,
                 'parent_node_id': parent_node_id,
                 'ancestor_classes': ancestor_classes,
-                'totals': self._flatten_annual_totals(other_totals),
+                'totals': self._flatten_annual_totals(other_totals, other_monthly_totals),
             })
 
         return result

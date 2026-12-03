@@ -1636,6 +1636,69 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertAlmostEqual(only_months[1]['growth'], 0.0, places=2)
         self.assertAlmostEqual(only_months[2]['growth'], 25.0, places=2)
 
+    def test_level_children_monthly_breakdown_and_continuity(self):
+        """
+        receives no parameters and verifies lazy loaded child items include monthly metrics and december continuity.
+        returns none after asserting child monthly sums match annual sums and month over month growth rates.
+        raises assertionerror if child monthly aggregates or growth rates differ from database transactions.
+        """
+        SaleTransaction.objects.create(
+            doc_id='FAC-1006',
+            sale_date=date(2024, 12, 20),
+            customer=self.customer_1,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_ibuprofen,
+            net_amount=Decimal('5000.00'),
+            profit=Decimal('2000.00'),
+            cost=Decimal('3000.00'),
+            gross_amount=Decimal('5800.00'),
+            quantity=Decimal('50.00'),
+        )
+        SaleTransaction.objects.create(
+            doc_id='FAC-1007',
+            sale_date=date(2025, 1, 15),
+            customer=self.customer_1,
+            route=self.route_a,
+            warehouse=self.warehouse,
+            product_class=self.class_analgesic,
+            product=self.prod_ibuprofen,
+            net_amount=Decimal('10000.00'),
+            profit=Decimal('4000.00'),
+            cost=Decimal('6000.00'),
+            gross_amount=Decimal('11600.00'),
+            quantity=Decimal('80.00'),
+        )
+
+        tx_service = SaleTransactionsService(user=self.user)
+        service = YearlySaleBreakdownService(
+            queryset=tx_service.read_transactions_by_allowed_customers(),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2025],
+        )
+
+        l2_children = service.get_level_children(
+            target_level=2,
+            parent_filters={'l1_id': self.customer_1.id, 'parent_node_id': f'n1_{self.customer_1.id}'},
+        )
+        analg = next(c for c in l2_children if c['id'] == self.class_analgesic.id)
+        analg_2025 = next(t for t in analg['totals'] if t['year'] == 2025)
+        self.assertTrue(analg_2025['is_expanded'])
+
+        months_map = {m['month']: m for m in analg_2025['months']}
+        self.assertAlmostEqual(
+            sum(m['net'] for m in analg_2025['months']),
+            analg_2025['net'],
+            places=2,
+        )
+        self.assertAlmostEqual(months_map[1]['net'], 10000.0, places=2)
+        self.assertAlmostEqual(months_map[1]['growth'], 100.0, places=2)
+        self.assertAlmostEqual(months_map[2]['net'], 15000.0, places=2)
+        self.assertAlmostEqual(months_map[2]['growth'], 50.0, places=2)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
