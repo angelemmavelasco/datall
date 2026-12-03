@@ -282,7 +282,11 @@ class CustomerKpisFilter(django_filters.FilterSet):
             return queryset.exclude(tx_filter).distinct()
 
     def filter_noop(self, queryset: QuerySet, name: str, value: Any) -> QuerySet:
-        """Filtro no-op para parámetros de configuración que no filtran directamente a Customer."""
+        """
+        receives a queryset, a filter field name, and an arbitrary filter value.
+        returns the original queryset unchanged for configuration parameters.
+        raises no errors during execution.
+        """
         return queryset
 
     class Meta:
@@ -797,7 +801,6 @@ class MonthlySaleBreakdownFilter(django_filters.FilterSet):
         super().__init__(*args, **kwargs)
 
         today_year = timezone.localdate().year
-        # get distinct years from SaleTransaction or generate range
         years = list(SaleTransaction.objects.dates('sale_date', 'year', order='DESC'))
         year_choices = [(str(d.year), str(d.year)) for d in years] if years else []
         if not year_choices:
