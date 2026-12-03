@@ -640,6 +640,7 @@ def yearly_sale_breakdown_view(request):
         req_data['dimension'] = 'customer_productclass_product'
 
     dimension = req_data.get('dimension', 'customer_productclass_product')
+    expanded_years = _parse_expanded_years(req_data)
 
     sale_transaction_service = SaleTransactionsService(user=request.user)
     perspective = YearlySaleBreakdownService.get_perspective(dimension)
@@ -657,6 +658,7 @@ def yearly_sale_breakdown_view(request):
         dimension=dimension,
         user=request.user,
         cleaned_data=cleaned_data,
+        expanded_years=expanded_years,
     )
 
     l1_qs = breakdown_service.get_level_1_queryset()
@@ -672,13 +674,21 @@ def yearly_sale_breakdown_view(request):
     items = breakdown_service.get_level_1_items(top_l1_ids)
 
     query_dict = req_data.copy()
-    for param in ('page', 'export_format'):
+    for param in ('page', 'export_format', 'expanded_years'):
         if param in query_dict:
             del query_dict[param]
-    
+    if breakdown_service.expanded_years:
+        query_dict.setlist('expanded_years', [str(y) for y in breakdown_service.expanded_years])
+
+    export_query_dict = query_dict.copy()
+    if 'expanded_years' in export_query_dict:
+        del export_query_dict['expanded_years']
+
+    year_columns, total_columns = _build_year_columns_context(breakdown_service, query_dict)
+
     end = perf_counter()
     perf = end - init
-    
+
     print(f'yearly_sale_breakdown_view: {perf} seconds')
 
     is_seller = (
@@ -692,14 +702,24 @@ def yearly_sale_breakdown_view(request):
         'dimension_label': breakdown_service.dimension_config.get('label', ''),
         'available_years': breakdown_service.sorted_years,
         'years': breakdown_service.sorted_years,
+        'expanded_years': breakdown_service.expanded_years,
+        'year_columns': year_columns,
+        'total_columns': total_columns,
         'items': items,
         'page_obj': page_obj,
         'query_string': query_dict.urlencode(),
+        'export_query_string': export_query_dict.urlencode(),
         'perf': perf,
         'is_seller': is_seller,
     }
 
     if request.htmx:
+        if request.headers.get('HX-Target') == 'yearly-sale-breakdown-table-wrapper':
+            return render(
+                request,
+                'analytics/yearly_sale_breakdown/partials/_yearly_sale_breakdown_table.html',
+                context,
+            )
         return render(
             request,
             'analytics/yearly_sale_breakdown/partials/_yearly_sale_breakdown_rows.html',

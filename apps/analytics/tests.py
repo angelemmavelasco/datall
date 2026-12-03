@@ -1764,6 +1764,50 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertTrue(t2025['is_expanded'])
         self.assertEqual(len(t2025['months']), 4)
 
+    def test_yearly_sale_breakdown_view_expanded_years_and_htmx_table_swap(self):
+        """
+        receives no parameters and verifies expanded_years context and htmx partial routing in yearly_sale_breakdown_view.
+        returns none after asserting full page context, table wrapper htmx swap, and rows only pagination swap.
+        raises assertionerror if expanded headers, query strings, or htmx template routing fail expectations.
+        """
+        self.client.force_login(self.user)
+        url = reverse('analytics:yearly_sale_breakdown_view')
+
+        response = self.client.get(url, {
+            'dimension': 'customer_productclass_product',
+            'expanded_years': '2025',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['expanded_years'], [2025])
+        self.assertEqual(response.context['total_columns'], 7)
+        self.assertIn('expanded_years=2025', response.context['query_string'])
+        self.assertNotIn('expanded_years=', response.context['export_query_string'])
+
+        htmx_table_resp = self.client.get(
+            url,
+            {'dimension': 'customer_productclass_product', 'expanded_years': '2025'},
+            HTTP_HX_REQUEST='true',
+            HTTP_HX_TARGET='yearly-sale-breakdown-table-wrapper',
+        )
+        self.assertEqual(htmx_table_resp.status_code, 200)
+        table_html = htmx_table_resp.content.decode('utf-8')
+        self.assertIn('<table', table_html)
+        self.assertIn('Enero 2025', table_html)
+        self.assertIn('Febrero 2025', table_html)
+        self.assertIn('hx-target="#yearly-sale-breakdown-table-wrapper"', table_html)
+        self.assertNotIn('<!DOCTYPE html>', table_html)
+
+        htmx_rows_resp = self.client.get(
+            url,
+            {'dimension': 'customer_productclass_product', 'expanded_years': '2025'},
+            HTTP_HX_REQUEST='true',
+            HTTP_HX_TARGET='load-more-row-1',
+        )
+        self.assertEqual(htmx_rows_resp.status_code, 200)
+        rows_html = htmx_rows_resp.content.decode('utf-8')
+        self.assertNotIn('<thead', rows_html)
+        self.assertIn('<tr id="row-', rows_html)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """
