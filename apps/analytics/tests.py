@@ -1504,6 +1504,63 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertEqual(filtered_service.expanded_months_by_year[2025], [2, 4])
         self.assertEqual(filtered_service._get_prev_december_years(), [])
 
+    def test_flatten_monthly_totals_mom_and_cross_year_january_growth(self):
+        """
+        receives no parameters and verifies monthly flattening with month over month and december to january growth.
+        returns none after asserting cross-year january continuity only runs when the prior year exists.
+        raises assertionerror if monthly growth percentages or expansion flags diverge from expected values.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        base_tx_qs = tx_service.read_transactions_by_allowed_customers()
+
+        service = YearlySaleBreakdownService(
+            queryset=base_tx_qs,
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2024, 2025],
+        )
+        monthly = service._init_monthly_totals()
+        monthly[(2024, 1)] = {'net': 500.0, 'profit': 200.0}
+        monthly[(2024, 2)] = {'net': 1000.0, 'profit': 400.0}
+        monthly[(2024, 12)] = {'net': 1000.0, 'profit': 400.0}
+        monthly[(2025, 1)] = {'net': 1500.0, 'profit': 600.0}
+        monthly[(2025, 2)] = {'net': 1200.0, 'profit': 480.0}
+        monthly[(2025, 3)] = {'net': 0.0, 'profit': 0.0}
+        monthly[(2025, 4)] = {'net': 600.0, 'profit': 240.0}
+
+        m2024 = {m['month']: m for m in service._flatten_monthly_totals(2024, monthly)}
+        self.assertAlmostEqual(m2024[1]['growth'], 0.0, places=2)
+        self.assertAlmostEqual(m2024[2]['growth'], 100.0, places=2)
+
+        m2025 = {m['month']: m for m in service._flatten_monthly_totals(2025, monthly)}
+        self.assertAlmostEqual(m2025[1]['growth'], 50.0, places=2)
+        self.assertAlmostEqual(m2025[2]['growth'], -20.0, places=2)
+        self.assertAlmostEqual(m2025[3]['growth'], -100.0, places=2)
+        self.assertAlmostEqual(m2025[4]['growth'], 0.0, places=2)
+        self.assertEqual(m2025[1]['month_label'], 'Enero')
+
+        annual = service._init_annual_totals()
+        annual[2024]['net'] = 2500.0
+        annual[2025]['net'] = 3300.0
+        flattened = {t['year']: t for t in service._flatten_annual_totals(annual, monthly)}
+        self.assertTrue(flattened[2025]['is_expanded'])
+        self.assertEqual(len(flattened[2025]['months']), 4)
+
+        only_2025_service = YearlySaleBreakdownService(
+            queryset=base_tx_qs.filter(sale_date__year=2025),
+            dimension='customer_productclass_product',
+            user=self.user,
+            cleaned_data={},
+            expanded_years=[2025],
+        )
+        only_monthly = only_2025_service._init_monthly_totals()
+        only_monthly[(2025, 1)] = {'net': 1500.0, 'profit': 600.0}
+        only_monthly[(2025, 2)] = {'net': 1800.0, 'profit': 720.0}
+        only_m2025 = {m['month']: m for m in only_2025_service._flatten_monthly_totals(2025, only_monthly)}
+        self.assertAlmostEqual(only_m2025[1]['growth'], 0.0, places=2)
+        self.assertAlmostEqual(only_m2025[2]['growth'], 20.0, places=2)
+
 
 class CustomerKpisAgreementsTestCase(TestCase):
     """

@@ -444,13 +444,75 @@ class YearlySaleBreakdownService:
             'growth_badge_class': growth_badge_class,
         }
 
-    def _flatten_annual_totals(
-        self, totals_dict: dict[int, dict[str, float]]
+    def _init_monthly_totals(self) -> dict[tuple[int, int], dict[str, float]]:
+        """
+        receives no parameters and creates zeroed net and profit buckets for expanded months and prior decembers.
+        returns a dictionary keyed by year and month tuples initialized to zero floats.
+        raises no errors during execution.
+        """
+        totals: dict[tuple[int, int], dict[str, float]] = {}
+        for y, months in self.expanded_months_by_year.items():
+            for m in months:
+                totals[(y, m)] = {'net': 0.0, 'profit': 0.0}
+        for prev_y in self._get_prev_december_years():
+            totals.setdefault((prev_y, 12), {'net': 0.0, 'profit': 0.0})
+        return totals
+
+    def _add_monthly_totals(
+        self,
+        target: dict[tuple[int, int], dict[str, float]],
+        source: dict[tuple[int, int], dict[str, float]],
+    ) -> None:
+        """
+        receives target and source dictionaries keyed by year and month tuples.
+        returns none after adding source net and profit values into matching target buckets.
+        raises keyerror if a target period key is missing from the source dictionary.
+        """
+        for key in target:
+            target[key]['net'] += source[key]['net']
+            target[key]['profit'] += source[key]['profit']
+
+    def _flatten_monthly_totals(
+        self,
+        year: int,
+        monthly_totals_dict: dict[tuple[int, int], dict[str, float]] | None,
     ) -> list[dict[str, Any]]:
         """
-        receives a mapping of years to aggregated net and profit dictionaries.
-        returns an ordered list of annual metric dictionaries with year over year growth.
-        raises keyerror if a sorted year is absent from the provided totals dictionary.
+        receives an expanded year integer and optional monthly net and profit aggregates.
+        returns an ordered list of monthly metric dictionaries with month over month growth.
+        raises typeerror if non numeric values are present in the monthly aggregates.
+        """
+        months = self.expanded_months_by_year.get(year, [])
+        if not months or monthly_totals_dict is None:
+            return []
+
+        result = []
+        prev_net: float | None = None
+        if months[0] == 1 and (year - 1) in self.sorted_years:
+            prev_net = monthly_totals_dict.get((year - 1, 12), {}).get('net', 0.0)
+
+        for m in months:
+            entry = monthly_totals_dict.get((year, m), {'net': 0.0, 'profit': 0.0})
+            net = entry['net']
+            profit = entry['profit']
+            metrics = self._build_period_metrics(net=net, profit=profit, prev_net=prev_net)
+            metrics['year'] = year
+            metrics['month'] = m
+            metrics['month_label'] = self.MONTH_NAMES.get(m, str(m))
+            result.append(metrics)
+            prev_net = net
+
+        return result
+
+    def _flatten_annual_totals(
+        self,
+        totals_dict: dict[int, dict[str, float]],
+        monthly_totals_dict: dict[tuple[int, int], dict[str, float]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        receives annual totals and optional monthly aggregates keyed by year and month tuples.
+        returns an ordered list of annual metric dictionaries with attached expanded monthly breakdowns.
+        raises keyerror if a sorted year is absent from the provided annual totals dictionary.
         """
         result = []
         prev_net = None
@@ -459,7 +521,14 @@ class YearlySaleBreakdownService:
             net = totals_dict[y]['net']
             profit = totals_dict[y]['profit']
             metrics = self._build_period_metrics(net=net, profit=profit, prev_net=prev_net)
+            is_expanded = y in self.expanded_years
             metrics['year'] = y
+            metrics['is_expanded'] = is_expanded
+            metrics['months'] = (
+                self._flatten_monthly_totals(y, monthly_totals_dict)
+                if is_expanded
+                else []
+            )
             result.append(metrics)
             prev_net = net
 
