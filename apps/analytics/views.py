@@ -713,7 +713,7 @@ def yearly_sale_breakdown_view(request):
         'is_seller': is_seller,
     }
 
-    if request.htmx:
+    if request.htmx and not getattr(request.htmx, 'history_restore_request', False):
         if request.headers.get('HX-Target') == 'yearly-sale-breakdown-table-wrapper':
             return render(
                 request,

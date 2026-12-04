@@ -1808,6 +1808,19 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertNotIn('<thead', rows_html)
         self.assertIn('<tr id="row-', rows_html)
 
+        history_restore_resp = self.client.get(
+            url,
+            {'dimension': 'customer_productclass_product', 'expanded_years': '2025'},
+            HTTP_HX_REQUEST='true',
+            HTTP_HX_HISTORY_RESTORE_REQUEST='true',
+        )
+        self.assertEqual(history_restore_resp.status_code, 200)
+        history_html = history_restore_resp.content.decode('utf-8')
+        self.assertIn('id="params_filters"', history_html)
+        self.assertIn('id="yearly-sale-breakdown-table-wrapper"', history_html)
+        self.assertIn('__yearlyBreakdownFiltersBound', history_html)
+        self.assertIn('hx-replace-url="true"', table_html)
+
     def test_yearly_sale_breakdown_page_renders_expandable_year_headers(self):
         """
         receives no parameters and verifies the main breakdown template embeds the htmx expandable table wrapper.

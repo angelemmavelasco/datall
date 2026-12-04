@@ -159,50 +159,67 @@
     </div>
 
     <script>
-        document.addEventListener('DOMContentLoaded', function() {
+        (function() {
             const normalizeString = (str) => {
-                return str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+                return (str || '').normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
             };
 
-            const filterGroups = document.querySelectorAll('.filter-group');
-
-            filterGroups.forEach(group => {
-                const searchInput = group.querySelector('.filter-search');
+            const updateGroupSelectAllState = (group) => {
+                if (!group) return;
                 const selectAllCheckbox = group.querySelector('.filter-select-all');
+                if (!selectAllCheckbox) return;
                 const optionsList = group.querySelectorAll('.filter-option');
-                
-                const updateSelectAllState = () => {
-                    if (!selectAllCheckbox) return;
-                    const visibleOptions = Array.from(optionsList).filter(opt => opt.style.display !== 'none');
-                    const allVisibleChecked = visibleOptions.length > 0 && visibleOptions.every(opt => {
-                        const cb = opt.querySelector('input[type="checkbox"]');
-                        return cb && cb.checked;
-                    });
-                    selectAllCheckbox.checked = allVisibleChecked;
-                };
+                const visibleOptions = Array.from(optionsList).filter(opt => opt.style.display !== 'none');
+                const allVisibleChecked = visibleOptions.length > 0 && visibleOptions.every(opt => {
+                    const cb = opt.querySelector('input[type="checkbox"]');
+                    return cb && cb.checked;
+                });
+                selectAllCheckbox.checked = allVisibleChecked;
+            };
 
-                if (searchInput) {
-                    searchInput.addEventListener('input', function(e) {
-                        const term = normalizeString(e.target.value);
-                        optionsList.forEach(option => {
-                            const labelSpan = option.querySelector('.option-label');
-                            if (labelSpan) {
-                                const labelText = normalizeString(labelSpan.textContent);
-                                if (labelText.includes(term)) {
-                                    option.style.display = '';
-                                } else {
-                                    option.style.display = 'none';
-                                }
-                            }
-                        });
-                        updateSelectAllState();
-                    });
-                }
+            const applyGroupSearch = (group, rawTerm) => {
+                if (!group) return;
+                const term = normalizeString(rawTerm);
+                const optionsList = group.querySelectorAll('.filter-option');
+                optionsList.forEach(option => {
+                    const labelSpan = option.querySelector('.option-label');
+                    if (labelSpan) {
+                        const labelText = normalizeString(labelSpan.textContent);
+                        option.style.display = labelText.includes(term) ? '' : 'none';
+                    }
+                });
+                updateGroupSelectAllState(group);
+            };
 
-                if (selectAllCheckbox) {
-                    selectAllCheckbox.addEventListener('change', function(e) {
-                        const isChecked = e.target.checked;
-                        optionsList.forEach(option => {
+            const syncAllFilterGroups = () => {
+                const form = document.getElementById('params_filters');
+                if (!form) return;
+                form.querySelectorAll('.filter-group').forEach(group => {
+                    const searchInput = group.querySelector('.filter-search');
+                    if (searchInput) {
+                        applyGroupSearch(group, searchInput.value);
+                    } else {
+                        updateGroupSelectAllState(group);
+                    }
+                });
+            };
+
+            if (!window.__yearlyBreakdownFiltersBound) {
+                window.__yearlyBreakdownFiltersBound = true;
+
+                document.addEventListener('input', function(e) {
+                    const searchInput = e.target.closest('#params_filters .filter-search');
+                    if (!searchInput) return;
+                    applyGroupSearch(searchInput.closest('.filter-group'), searchInput.value);
+                });
+
+                document.addEventListener('change', function(e) {
+                    const selectAll = e.target.closest('#params_filters .filter-select-all');
+                    if (selectAll) {
+                        const group = selectAll.closest('.filter-group');
+                        if (!group) return;
+                        const isChecked = selectAll.checked;
+                        group.querySelectorAll('.filter-option').forEach(option => {
                             if (option.style.display !== 'none') {
                                 const checkbox = option.querySelector('input[type="checkbox"]');
                                 if (checkbox && !checkbox.disabled) {
@@ -210,18 +227,24 @@
                                 }
                             }
                         });
-                    });
-                    
-                    optionsList.forEach(option => {
-                        const checkbox = option.querySelector('input[type="checkbox"]');
-                        if (checkbox) {
-                            checkbox.addEventListener('change', updateSelectAllState);
-                        }
-                    });
+                        return;
+                    }
 
-                    updateSelectAllState();
-                }
-            });
-        });
+                    const optionCheckbox = e.target.closest('#params_filters .filter-option input[type="checkbox"]');
+                    if (optionCheckbox) {
+                        updateGroupSelectAllState(optionCheckbox.closest('.filter-group'));
+                    }
+                });
+
+                document.addEventListener('DOMContentLoaded', syncAllFilterGroups);
+                window.addEventListener('pageshow', syncAllFilterGroups);
+                document.addEventListener('htmx:afterSwap', syncAllFilterGroups);
+                document.addEventListener('htmx:historyRestore', syncAllFilterGroups);
+            }
+
+            if (document.readyState !== 'loading') {
+                syncAllFilterGroups();
+            }
+        })();
     </script>
 </form>
