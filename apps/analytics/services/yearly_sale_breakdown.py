@@ -1281,7 +1281,7 @@ class YearlySaleBreakdownExports:
     ) -> None:
         """
         receives an output row list, period net and profit amounts, optional prior net, and seller flag.
-        returns none after appending rounded net, growth percentage, and role based margin fields.
+        returns none after appending rounded net, optional profit for non sellers, growth, and margin fields.
         raises typeerror if non numeric values are provided for net or profit calculations.
         """
         metrics = self.breakdown_service._build_period_metrics(
@@ -1294,6 +1294,7 @@ class YearlySaleBreakdownExports:
         else:
             row_data.extend([
                 metrics['net'],
+                metrics['profit'],
                 metrics['growth'],
                 metrics['margin'],
                 metrics['margin_label'],
@@ -1412,28 +1413,32 @@ class YearlySaleBreakdownExports:
 
         for y in years:
             headers.append(f'Venta Neta {y}')
-            headers.append(f'Crecimiento % {y}')
-            column_types.extend(['float', 'float'])
             if is_seller:
-                headers.append(f'Margen {y}')
-                column_types.append('string')
+                headers.extend([f'Crecimiento % {y}', f'Margen {y}'])
+                column_types.extend(['float', 'float', 'string'])
             else:
-                headers.append(f'Margen % {y}')
-                headers.append(f'Clasificación Margen {y}')
-                column_types.extend(['float', 'string'])
+                headers.extend([
+                    f'Utilidad {y}',
+                    f'Crecimiento % {y}',
+                    f'Margen % {y}',
+                    f'Clasificación Margen {y}',
+                ])
+                column_types.extend(['float', 'float', 'float', 'float', 'string'])
 
             for m in months_by_year.get(y, []):
                 month_name = YearlySaleBreakdownService.MONTH_NAMES.get(m, str(m))
                 headers.append(f'Venta Neta {month_name} {y}')
-                headers.append(f'Crecimiento % {month_name} {y}')
-                column_types.extend(['float', 'float'])
                 if is_seller:
-                    headers.append(f'Margen {month_name} {y}')
-                    column_types.append('string')
+                    headers.extend([f'Crecimiento % {month_name} {y}', f'Margen {month_name} {y}'])
+                    column_types.extend(['float', 'float', 'string'])
                 else:
-                    headers.append(f'Margen % {month_name} {y}')
-                    headers.append(f'Clasificación Margen {month_name} {y}')
-                    column_types.extend(['float', 'string'])
+                    headers.extend([
+                        f'Utilidad {month_name} {y}',
+                        f'Crecimiento % {month_name} {y}',
+                        f'Margen % {month_name} {y}',
+                        f'Clasificación Margen {month_name} {y}',
+                    ])
+                    column_types.extend(['float', 'float', 'float', 'float', 'string'])
 
         sorted_combos = sorted(combos.items(), key=lambda x: combo_total_net[x[0]], reverse=True)
         rows: list[list[Any]] = []
