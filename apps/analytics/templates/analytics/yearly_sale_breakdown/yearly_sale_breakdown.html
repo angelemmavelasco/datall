@@ -109,40 +109,50 @@
         }
     }
 
-    document.addEventListener('DOMContentLoaded', function() {
-        const filterForm = document.getElementById('params_filters');
-        if (filterForm) {
-            filterForm.addEventListener('submit', function() {
-                showLoading();
-                if (typeof closeFilters === 'function') {
-                    closeFilters();
-                }
-            });
-        }
+    if (!window.__yearlyBreakdownUiBound) {
+        window.__yearlyBreakdownUiBound = true;
 
-        const clearBtn = document.querySelector('#params_filters a[href*="yearly-sale-breakdown"]');
-        if (clearBtn) {
-            clearBtn.addEventListener('click', function() {
-                showLoading();
-                if (typeof closeFilters === 'function') {
-                    closeFilters();
-                }
+        document.addEventListener('submit', function(e) {
+            const filterForm = e.target.closest('#params_filters');
+            if (!filterForm) return;
+            filterForm.querySelectorAll('input[name="expanded_years"]').forEach(el => el.remove());
+            const urlYears = new URLSearchParams(window.location.search).getAll('expanded_years');
+            urlYears.forEach(yr => {
+                const hidden = document.createElement('input');
+                hidden.type = 'hidden';
+                hidden.name = 'expanded_years';
+                hidden.value = yr;
+                filterForm.appendChild(hidden);
             });
-        }
-    });
-
-    document.body.addEventListener('htmx:beforeRequest', function(evt) {
-        if (evt.detail && evt.detail.target && (
-            evt.detail.target.id === 'yearly-sale-breakdown-rows' ||
-            evt.detail.target.id === 'yearly-sale-breakdown-table-wrapper'
-        )) {
             showLoading();
-        }
-    });
+            if (typeof closeFilters === 'function') {
+                closeFilters();
+            }
+        });
 
-    document.body.addEventListener('htmx:afterRequest', function(evt) {
-        hideLoading();
-    });
+        document.addEventListener('click', function(e) {
+            const clearBtn = e.target.closest('#params_filters a[href*="yearly-sale-breakdown"]');
+            if (!clearBtn) return;
+            showLoading();
+            if (typeof closeFilters === 'function') {
+                closeFilters();
+            }
+        });
+
+        document.addEventListener('htmx:beforeRequest', function(evt) {
+            if (evt.detail && evt.detail.target && (
+                evt.detail.target.id === 'yearly-sale-breakdown-rows' ||
+                evt.detail.target.id === 'yearly-sale-breakdown-table-wrapper'
+            )) {
+                showLoading();
+            }
+        });
+
+        ['htmx:afterRequest', 'htmx:afterSettle', 'htmx:responseError', 'htmx:sendError', 'htmx:sendAbort', 'htmx:beforeHistorySave', 'htmx:historyRestore'].forEach(evtName => {
+            document.addEventListener(evtName, hideLoading);
+        });
+        window.addEventListener('pageshow', hideLoading);
+    }
 
     function toggleNode(nodeId, iconId, childClass) {
         const directChildren = document.querySelectorAll('[data-parent="' + nodeId + '"]');

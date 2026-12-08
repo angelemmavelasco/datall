@@ -10,6 +10,7 @@ import openpyxl
 import pyarrow as pa
 import pyarrow.parquet as pq
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.core.files.storage import FileSystemStorage
 from django.core.management import call_command
 from django.db.models import Q, Sum
@@ -44,7 +45,7 @@ from apps.core.models import GeneratedReport
 from apps.customers.models import Customer, CustomerAssignment, CustomerType, CustomerAgreement, CommercialBenefit, AccountsReceivable
 from apps.human_resources.models import BusinessUnit
 from apps.products.models import Product, ProductClass, ProductCategory, Stock
-from apps.sales.models import Route, RouteType, SaleChannel, SaleTransaction, Warehouse
+from apps.sales.models import Route, RouteType, SaleChannel, SaleTransaction, UserRouteAccess, Warehouse
 from apps.sales.services.sale_transactions import SaleTransactionsService
 
 User = get_user_model()
@@ -1808,6 +1809,19 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         self.assertNotIn('<thead', rows_html)
         self.assertIn('<tr id="row-', rows_html)
 
+        history_restore_resp = self.client.get(
+            url,
+            {'dimension': 'customer_productclass_product', 'expanded_years': '2025'},
+            HTTP_HX_REQUEST='true',
+            HTTP_HX_HISTORY_RESTORE_REQUEST='true',
+        )
+        self.assertEqual(history_restore_resp.status_code, 200)
+        history_html = history_restore_resp.content.decode('utf-8')
+        self.assertIn('id="params_filters"', history_html)
+        self.assertIn('id="yearly-sale-breakdown-table-wrapper"', history_html)
+        self.assertIn('__yearlyBreakdownFiltersBound', history_html)
+        self.assertIn('hx-replace-url="true"', table_html)
+
     def test_yearly_sale_breakdown_page_renders_expandable_year_headers(self):
         """
         receives no parameters and verifies the main breakdown template embeds the htmx expandable table wrapper.
@@ -1911,7 +1925,7 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
 
         admin_row = []
         exporter._append_period_export_values(admin_row, net=1200.0, profit=540.0, prev_net=1000.0, is_seller=False)
-        self.assertEqual(admin_row, [1200.0, 20.0, 45.0, 'Excelente'])
+        self.assertEqual(admin_row, [1200.0, 540.0, 20.0, 45.0, 'Excelente'])
 
         seller_row = []
         exporter._append_period_export_values(seller_row, net=1200.0, profit=540.0, prev_net=1000.0, is_seller=True)
@@ -1987,11 +2001,16 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
             'ID Cliente',
             'Cliente',
             'Venta Neta 2024',
+            'Utilidad 2024',
             'Venta Neta Diciembre 2024',
+            'Utilidad Diciembre 2024',
             'Venta Neta 2025',
+            'Utilidad 2025',
             'Venta Neta Enero 2025',
+            'Utilidad Enero 2025',
             'Crecimiento % Enero 2025',
             'Venta Neta Febrero 2025',
+            'Utilidad Febrero 2025',
             'Crecimiento % Febrero 2025',
             'Margen % Febrero 2025',
             'Clasificación Margen Febrero 2025',
@@ -2004,19 +2023,140 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
             if r['ID Cliente'] == self.customer_1.id and r['ID Ruta'] == self.route_a.id
         )
         self.assertAlmostEqual(c1_record['Venta Neta Diciembre 2024'], 10000.0, places=2)
+        self.assertAlmostEqual(c1_record['Utilidad Diciembre 2024'], 4200.0, places=2)
         self.assertAlmostEqual(c1_record['Venta Neta Enero 2025'], 12000.0, places=2)
+        self.assertAlmostEqual(c1_record['Utilidad Enero 2025'], 5400.0, places=2)
         self.assertAlmostEqual(c1_record['Crecimiento % Enero 2025'], 20.0, places=2)
         self.assertAlmostEqual(c1_record['Venta Neta Febrero 2025'], 15000.0, places=2)
+        self.assertAlmostEqual(c1_record['Utilidad Febrero 2025'], 3500.0, places=2)
         self.assertAlmostEqual(c1_record['Crecimiento % Febrero 2025'], 25.0, places=2)
 
         parquet_table = pq.read_table(exporter.export_yearly_sale_breakdown_parquet(is_seller=False))
         self.assertEqual(parquet_table.schema.field('Venta Neta Enero 2025').type, pa.float64())
+        self.assertEqual(parquet_table.schema.field('Utilidad Enero 2025').type, pa.float64())
+        self.assertEqual(parquet_table.schema.field('Utilidad 2025').type, pa.float64())
         self.assertEqual(parquet_table.schema.field('Crecimiento % Enero 2025').type, pa.float64())
         self.assertEqual(parquet_table.schema.field('Clasificación Margen Enero 2025').type, pa.string())
 
         seller_records = json.loads(exporter.export_yearly_sale_breakdown_json(is_seller=True).getvalue().decode('utf-8'))
         self.assertIn('Margen Enero 2025', seller_records[0])
         self.assertNotIn('Margen % Enero 2025', seller_records[0])
+        self.assertNotIn('Utilidad 2025', seller_records[0])
+        self.assertNotIn('Utilidad Enero 2025', seller_records[0])
+
+    @patch('apps.analytics.exports.async_task')
+    def test_profit_export_columns_all_dimensions_and_seller_permissions(self, mock_async_task):
+        """
+        receives a mocked async_task callable and verifies profit export columns across dimensions, views, and tasks.
+        returns none after asserting non sellers receive exact profit columns and sellers never receive profit data.
+        raises assertionerror if profit columns are missing for non sellers or exposed to seller group users.
+        """
+        tx_service = SaleTransactionsService(user=self.user)
+        for dim_key in YearlySaleBreakdownService.DIMENSION_CONFIG:
+            perspective = YearlySaleBreakdownService.get_perspective(dim_key)
+            tx_qs = (
+                tx_service.read_transactions_by_allowed_customers()
+                if perspective == 'customers'
+                else tx_service.read_transactions_by_allowed_routes()
+            )
+            service = YearlySaleBreakdownService(
+                queryset=tx_qs,
+                dimension=dim_key,
+                user=self.user,
+                cleaned_data={},
+            )
+            exporter = YearlySaleBreakdownExports(breakdown_service=service)
+            admin_headers, admin_rows, admin_types = exporter._build_export_dataset(is_seller=False)
+            self.assertEqual(len(admin_headers), len(admin_types))
+            self.assertIn('Utilidad 2024', admin_headers)
+            self.assertIn('Utilidad 2025', admin_headers)
+            self.assertTrue(any(h.startswith('Utilidad ') and '2025' in h and h != 'Utilidad 2025' for h in admin_headers))
+            idx_profit_2025 = admin_headers.index('Utilidad 2025')
+            db_profit_2025 = SaleTransaction.objects.filter(sale_date__year=2025).aggregate(p=Sum('profit'))['p']
+            self.assertAlmostEqual(sum(r[idx_profit_2025] for r in admin_rows), float(db_profit_2025), places=2)
+
+            seller_headers, _, seller_types = exporter._build_export_dataset(is_seller=True)
+            self.assertEqual(len(seller_headers), len(seller_types))
+            self.assertFalse(any(h.startswith('Utilidad ') for h in seller_headers))
+
+        seller_group, _ = Group.objects.get_or_create(name='vendedor')
+        seller_user = User.objects.create_user(
+            username='analytics_seller',
+            email='seller@datall.local',
+            is_staff=False,
+            is_superuser=False,
+        )
+        seller_user.groups.add(seller_group)
+        UserRouteAccess.objects.create(user=seller_user, route=self.route_a, can_view=True)
+
+        export_url = reverse('analytics:yearly_sale_breakdown_export_view')
+        self.client.force_login(self.user)
+        for fmt in ('csv', 'json', 'parquet'):
+            resp = self.client.get(export_url, {
+                'dimension': 'customer_productclass_product',
+                'export_format': fmt,
+            })
+            self.assertEqual(resp.status_code, 200)
+            if fmt == 'csv':
+                cols = list(csv.reader(io.StringIO(resp.content.decode('utf-8-sig'))))[0]
+            elif fmt == 'json':
+                cols = list(json.loads(resp.content.decode('utf-8'))[0].keys())
+            else:
+                cols = pq.read_table(io.BytesIO(resp.content)).column_names
+            self.assertIn('Utilidad 2024', cols)
+            self.assertIn('Utilidad 2025', cols)
+            _, _, temp_path, _ = mock_async_task.call_args[0]
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+        self.client.force_login(seller_user)
+        for fmt in ('csv', 'json', 'parquet'):
+            resp = self.client.get(export_url, {
+                'dimension': 'customer_productclass_product',
+                'export_format': fmt,
+            })
+            self.assertEqual(resp.status_code, 200)
+            if fmt == 'csv':
+                cols = list(csv.reader(io.StringIO(resp.content.decode('utf-8-sig'))))[0]
+            elif fmt == 'json':
+                cols = list(json.loads(resp.content.decode('utf-8'))[0].keys())
+            else:
+                cols = pq.read_table(io.BytesIO(resp.content)).column_names
+            self.assertFalse(any(c.startswith('Utilidad ') for c in cols))
+            self.assertFalse(any(c.startswith('Margen % ') for c in cols))
+            _, _, temp_path, _ = mock_async_task.call_args[0]
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            local_storage = FileSystemStorage(location=tmp_dir)
+            with patch.object(GeneratedReport._meta.get_field('file'), 'storage', local_storage):
+                for target_user, expect_profit in ((self.user, True), (seller_user, False)):
+                    for fmt in ('csv', 'json', 'parquet'):
+                        report = GeneratedReport.objects.create(
+                            user=target_user,
+                            title=f'Profit {target_user.username} {fmt}',
+                            module_name='yearly_sale_breakdown',
+                        )
+                        ok = generate_yearly_sale_breakdown_report_task(
+                            user_id=target_user.id,
+                            req_data={'dimension': 'customer_productclass_product'},
+                            cleaned_data={},
+                            report_id=report.id,
+                            export_format=fmt,
+                        )
+                        self.assertTrue(ok)
+                        report.refresh_from_db()
+                        with report.file.open('rb') as saved_file:
+                            data = saved_file.read()
+                        if fmt == 'csv':
+                            cols = list(csv.reader(io.StringIO(data.decode('utf-8-sig'))))[0]
+                        elif fmt == 'json':
+                            cols = list(json.loads(data.decode('utf-8'))[0].keys())
+                        else:
+                            cols = pq.read_table(io.BytesIO(data)).column_names
+                        has_profit = any(c.startswith('Utilidad ') for c in cols)
+                        self.assertEqual(has_profit, expect_profit)
 
 
 class CustomerKpisAgreementsTestCase(TestCase):
