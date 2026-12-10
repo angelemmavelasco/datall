@@ -754,6 +754,7 @@ def yearly_sale_breakdown_children_view(request):
 
     sale_transaction_service = SaleTransactionsService(user=request.user)
     perspective = YearlySaleBreakdownService.get_perspective(dimension)
+    
     if perspective == 'customers':
         tx_qs = sale_transaction_service.read_transactions_by_allowed_customers()
     else:

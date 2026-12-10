@@ -529,6 +529,7 @@ class TargetAchievementFilter(django_filters.FilterSet):
 CUSTOMER_ASSIGNMENT_DIMENSIONS = (
     'customer_productclass_product',
     'productclass_customer_product',
+    'productclass_customertype_customer_product',
     'product_customer',
     'customertype_productclass_product',
     'customertype_customer_productclass_product',
@@ -540,6 +541,7 @@ class YearlySaleBreakdownFilter(django_filters.FilterSet):
         ('customer_productclass_product', 'Cliente → Clase de producto → Producto'),
         ('productclass_product', 'Clase de producto → Producto'),
         ('productclass_customer_product', 'Clase de producto → Cliente → Producto'),
+        ('productclass_customertype_customer_product', 'Clase de producto → Tipo de cliente → Cliente → Producto'),
         ('management_productclass_product', 'Gerencia → Clase de producto → Producto'),
         ('management_route_productclass_product', 'Gerencia → Ruta → Clase de producto → Producto'),
         ('route_productclass_product', 'Ruta → Clase de producto → Producto'),
