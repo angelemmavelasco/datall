@@ -1,4 +1,5 @@
 import calendar
+import io
 import os
 import random
 import string
@@ -8,6 +9,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import ClassVar, Optional, Any
 from dateutil.relativedelta import relativedelta
+
+import openpyxl
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
@@ -1958,11 +1963,76 @@ class CustomerAgreementsService(UsersService):
 
         return report
 
-    @transaction.atomic
-    def evaluate_pending_periods(self, agreement_id: int | str | None = None, pk: int | str | None = None) -> tuple[int, int]:
+    def queue_agreements_evaluation(
+        self,
+        *,
+        agreement_id: int | str | None = None,
+        include_all: bool = True,
+    ) -> tuple[GeneratedReport, bool]:
         """
-        evaluates pending or recent periods against actual sales and updates percentage discount cost and margin.
-        receives an optional agreement id and returns a tuple with updated periods count and agreements count.
+        receives an optional agreement identifier and an include_all flag to enqueue background period evaluation.
+        returns a tuple with the tracking generated report and a boolean indicating whether a new task was queued.
+        raises permissionserror or serviceerror if the user lacks full access or task queueing fails.
+        """
+        if not self.has_full_access:
+            raise PermissionsError("No tienes permiso para evaluar los convenios comerciales.")
+
+        scope_key = f"agreement_{agreement_id}" if agreement_id else "all"
+        existing_pending = GeneratedReport.objects.filter(
+            module_name="customer_agreements_evaluation",
+            status=GeneratedReport.Status.PENDING,
+            filters__scope=scope_key,
+        ).first()
+        if existing_pending:
+            return existing_pending, False
+
+        title = (
+            f"Evaluación de convenio #{agreement_id}"
+            if agreement_id
+            else "Evaluación masiva de convenios comerciales"
+        )
+        report = GeneratedReport.objects.create(
+            user=self.user,
+            title=title,
+            module_name="customer_agreements_evaluation",
+            file=None,
+            file_size=0,
+            status=GeneratedReport.Status.PENDING,
+            filters={
+                'scope': scope_key,
+                'agreement_id': agreement_id,
+                'include_all': bool(include_all),
+            },
+        )
+
+        try:
+            async_task(
+                'apps.customers.tasks.evaluate_customer_agreements_task',
+                self.user.pk,
+                report.id,
+                agreement_id,
+                bool(include_all),
+            )
+        except Exception as exc:
+            report.status = GeneratedReport.Status.FAILED
+            report.error_message = f"No se pudo encolar la evaluación de convenios: {str(exc)}"
+            report.completed_at = timezone.now()
+            report.is_seen = False
+            report.save()
+            raise ServiceError(f"No se pudo encolar la evaluación de convenios: {str(exc)}")
+
+        return report, True
+
+    def evaluate_pending_periods(
+        self,
+        agreement_id: int | str | None = None,
+        pk: int | str | None = None,
+        include_all: bool = False,
+    ) -> tuple[int, int]:
+        """
+        receives an optional agreement identifier and an include_all flag to evaluate periods against real sales.
+        returns a tuple with the number of updated evaluation periods and distinct affected agreements.
+        raises databaseerror if querying sales transactions or bulk updating evaluation records fails.
         """
         target_agreement_id = agreement_id or pk
         today = timezone.localdate()
@@ -1978,9 +2048,13 @@ class CustomerAgreementsService(UsersService):
         )
 
         if target_agreement_id:
-            periods = periods_qs.filter(agreement_id=target_agreement_id)
+            periods_qs = periods_qs.filter(agreement_id=target_agreement_id)
+        elif include_all:
+            periods_qs = periods_qs.filter(
+                agreement_id__in=self.get_allowed_agreements().values('pk')
+            )
         else:
-            periods = periods_qs.filter(
+            periods_qs = periods_qs.filter(
                 agreement__start_date__lte=today
             ).filter(
                 Q(agreement__end_date__isnull=True) | Q(agreement__end_date__gte=limit_date)
@@ -1988,9 +2062,9 @@ class CustomerAgreementsService(UsersService):
                 Q(status=PeriodStatusChoices.PENDING) | Q(end_date__gte=limit_date)
             )
 
-        if not periods.exists():
+        periods = list(periods_qs)
+        if not periods:
             return 0, 0
-
 
         customer_ids = set()
         min_date = None
@@ -2003,11 +2077,19 @@ class CustomerAgreementsService(UsersService):
             if max_date is None or p.end_date > max_date:
                 max_date = p.end_date
 
-        sales_data = self.sale_transaction_model.objects.filter(
-            customer_id__in=customer_ids,
-            sale_date__gte=min_date,
-            sale_date__lte=max_date
-        ).values('customer_id', 'sale_date', 'product_class_id', 'net_amount', 'profit')
+        sales_data = (
+            self.sale_transaction_model.objects.filter(
+                customer_id__in=customer_ids,
+                sale_date__gte=min_date,
+                sale_date__lte=max_date,
+            )
+            .values('customer_id', 'sale_date', 'product_class_id')
+            .annotate(
+                net_amount=Sum('net_amount'),
+                profit=Sum('profit'),
+            )
+            .order_by()
+        )
 
         sales_by_customer = {}
         for row in sales_data:
@@ -2116,19 +2198,28 @@ class CustomerAgreementsService(UsersService):
 
             periods_to_update.append(period)
 
-        if class_results_to_update:
-            self.period_class_result_model.objects.bulk_update(class_results_to_update, ['achieved_class_sales'])
+        with transaction.atomic():
+            if class_results_to_update:
+                self.period_class_result_model.objects.bulk_update(
+                    class_results_to_update,
+                    ['achieved_class_sales'],
+                    batch_size=500,
+                )
 
-        if periods_to_update:
-            self.evaluation_period_model.objects.bulk_update(periods_to_update, [
-                'achieved_global_sales',
-                'amortized_benefit_cost',
-                'status',
-                'penalty_applied',
-                'observations',
-                'period_profit',
-                'period_margin',
-            ])
+            if periods_to_update:
+                self.evaluation_period_model.objects.bulk_update(
+                    periods_to_update,
+                    [
+                        'achieved_global_sales',
+                        'amortized_benefit_cost',
+                        'status',
+                        'penalty_applied',
+                        'observations',
+                        'period_profit',
+                        'period_margin',
+                    ],
+                    batch_size=500,
+                )
 
         return len(periods_to_update), len(agreements_affected)
 
@@ -2192,3 +2283,249 @@ class CustomerAgreementsStats:
             'total_target': total_target,
             'total_penalties': total_penalties,
         }
+
+
+@dataclass
+class CustomerAgreementsExports:
+    agreements_service: CustomerAgreementsService
+
+    def _resolve_global_target(
+        self,
+        agreement: CustomerAgreement,
+        periods: list[AgreementEvaluationPeriod],
+    ) -> Decimal:
+        """
+        receives a customer agreement and its ordered evaluation periods list.
+        returns the global committed target using the closing period for at_end agreements or the period sum otherwise.
+        raises no errors and falls back to global_target_amount when no periods exist.
+        """
+        non_informative = [p for p in periods if not p.is_informative]
+        if agreement.evaluation_mode == EvaluationModeChoices.AT_END:
+            closing_period = non_informative[-1] if non_informative else (periods[-1] if periods else None)
+            if closing_period is not None:
+                return closing_period.expected_global_target or Decimal('0.00')
+            return agreement.global_target_amount or Decimal('0.00')
+
+        target_periods = non_informative or periods
+        if not target_periods:
+            return agreement.global_target_amount or Decimal('0.00')
+        return sum((p.expected_global_target or Decimal('0.00')) for p in target_periods)
+
+    def _build_export_rows(self, qs: Optional[QuerySet] = None) -> list[dict[str, Any]]:
+        """
+        receives an optional filtered customer agreements queryset.
+        returns a list of dictionaries containing global agreement metrics and class restricted sales to date.
+        raises databaseerror if querying agreements, class targets, or sales transactions fails.
+        """
+        base_qs = qs if qs is not None else self.agreements_service.read_agreements()
+        agreements = list(
+            base_qs.select_related('customer', 'benefit', 'route')
+            .prefetch_related(None)
+            .prefetch_related(
+                Prefetch(
+                    'class_targets',
+                    queryset=AgreementClassTarget.objects.select_related('product_class').order_by(
+                        'product_class__name', 'product_class_id'
+                    ),
+                ),
+                Prefetch(
+                    'evaluation_periods',
+                    queryset=AgreementEvaluationPeriod.objects.order_by('period_number'),
+                ),
+            )
+        )
+        if not agreements:
+            return []
+
+        today = timezone.localdate()
+        is_seller = self.agreements_service.is_seller
+
+        customer_ids = set()
+        min_date = None
+        max_date = None
+        effective_windows: dict[int, tuple[date | None, date | None]] = {}
+
+        for agreement in agreements:
+            start_d = agreement.start_date
+            end_d = min(agreement.end_date, today) if agreement.end_date else today
+            effective_windows[agreement.pk] = (start_d, end_d)
+            if start_d and end_d and start_d <= end_d:
+                customer_ids.add(agreement.customer_id)
+                if min_date is None or start_d < min_date:
+                    min_date = start_d
+                if max_date is None or end_d > max_date:
+                    max_date = end_d
+
+        sales_by_customer: dict[str, list[dict[str, Any]]] = {}
+        if customer_ids and min_date and max_date:
+            sales_data = (
+                self.agreements_service.sale_transaction_model.objects.filter(
+                    customer_id__in=customer_ids,
+                    sale_date__gte=min_date,
+                    sale_date__lte=max_date,
+                )
+                .values('customer_id', 'sale_date', 'product_class_id')
+                .annotate(net_amount=Sum('net_amount'))
+                .order_by()
+            )
+            for row in sales_data:
+                cid = row['customer_id']
+                sales_by_customer.setdefault(cid, []).append(row)
+
+        rows: list[dict[str, Any]] = []
+        for agreement in agreements:
+            class_targets = list(agreement.class_targets.all())
+            periods = list(agreement.evaluation_periods.all())
+
+            participating_ids = {ct.product_class_id for ct in class_targets}
+            participating_names = sorted(
+                {(ct.product_class.name or ct.product_class_id).title() for ct in class_targets}
+            )
+            complementary_names = sorted(
+                {
+                    (ct.product_class.name or ct.product_class_id).title()
+                    for ct in class_targets
+                    if not ct.is_mandatory
+                }
+            )
+            mandatory_names = sorted(
+                {
+                    (ct.product_class.name or ct.product_class_id).title()
+                    for ct in class_targets
+                    if ct.is_mandatory
+                }
+            )
+
+            start_d, eff_end = effective_windows[agreement.pk]
+            net_sales_to_date = Decimal('0.00')
+            if start_d and eff_end and start_d <= eff_end:
+                for sale in sales_by_customer.get(agreement.customer_id, []):
+                    if start_d <= sale['sale_date'] <= eff_end:
+                        if not participating_ids or sale['product_class_id'] in participating_ids:
+                            net_sales_to_date += sale['net_amount'] or Decimal('0.00')
+
+            global_target = self._resolve_global_target(agreement, periods)
+            compliance_ratio = (
+                float(net_sales_to_date / global_target)
+                if global_target > 0
+                else 0.0
+            )
+
+            benefit_name = (agreement.benefit.name or '').title()
+            if agreement.benefit.is_discount or not is_seller:
+                benefit_label = f"{benefit_name} ({agreement.benefit.display_value})"
+            else:
+                benefit_label = benefit_name
+
+            rows.append({
+                'doc_id': agreement.doc_id or '',
+                'customer_id': agreement.customer_id or '',
+                'customer_name': (agreement.customer.name or '').title(),
+                'benefit_label': benefit_label,
+                'start_month': agreement.start_date.strftime('%Y-%m') if agreement.start_date else '',
+                'end_month': agreement.end_date.strftime('%Y-%m') if agreement.end_date else '',
+                'global_target': float(global_target.quantize(Decimal('0.01'))),
+                'participating_classes': ', '.join(participating_names) if participating_names else 'Todas',
+                'complementary_classes': ', '.join(complementary_names) if complementary_names else 'Ninguna',
+                'mandatory_classes': ', '.join(mandatory_names) if mandatory_names else 'Ninguna',
+                'net_sales_to_date': float(net_sales_to_date.quantize(Decimal('0.01'))),
+                'compliance_ratio': compliance_ratio,
+            })
+
+        return rows
+
+    def export_agreements_excel(self, *, qs: Optional[QuerySet] = None) -> io.BytesIO:
+        """
+        receives an optional filtered customer agreements queryset.
+        returns a rewound bytesio buffer containing an openpyxl workbook with the global agreements summary.
+        raises databaseerror or ioerror if queryset evaluation or workbook serialization fails.
+        """
+        export_rows = self._build_export_rows(qs=qs)
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Convenios Comerciales"
+        ws.views.sheetView[0].showGridLines = True
+
+        header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+        header_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        data_font = Font(name="Calibri", size=10)
+        bold_data_font = Font(name="Calibri", size=10, bold=True)
+        thin_side = Side(style='thin', color='CBD5E1')
+        cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+        currency_format = '"$"#,##0.00'
+        pct_format = '0.00%'
+
+        headers = [
+            "ID Convenio",
+            "ID Cliente",
+            "Nombre Cliente",
+            "Beneficio Otorgado",
+            "Mes Inicio",
+            "Mes Fin",
+            "Objetivo Global",
+            "Clases Participantes",
+            "Clases Complementarias",
+            "Clases Obligatorias",
+            "Venta Neta a la Fecha",
+            "Alcance Global",
+        ]
+
+        for col_idx, header_text in enumerate(headers, start=1):
+            cell = ws.cell(row=1, column=col_idx, value=header_text)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.border = cell_border
+
+        ws.row_dimensions[1].height = 26
+        ws.freeze_panes = "A2"
+
+        for row_idx, item in enumerate(export_rows, start=2):
+            values = [
+                (item['doc_id'], '@', "center", False, data_font),
+                (item['customer_id'], '@', "center", False, data_font),
+                (item['customer_name'], None, "left", False, data_font),
+                (item['benefit_label'], None, "left", False, data_font),
+                (item['start_month'], '@', "center", False, data_font),
+                (item['end_month'], '@', "center", False, data_font),
+                (item['global_target'], currency_format, "right", False, bold_data_font),
+                (item['participating_classes'], None, "left", True, data_font),
+                (item['complementary_classes'], None, "left", True, data_font),
+                (item['mandatory_classes'], None, "left", True, data_font),
+                (item['net_sales_to_date'], currency_format, "right", False, bold_data_font),
+                (item['compliance_ratio'], pct_format, "right", False, bold_data_font),
+            ]
+            for col_idx, (val, num_fmt, align_h, wrap, font_obj) in enumerate(values, start=1):
+                cell = ws.cell(row=row_idx, column=col_idx, value=val)
+                cell.font = font_obj
+                cell.border = cell_border
+                cell.alignment = Alignment(horizontal=align_h, vertical="center", wrap_text=wrap)
+                if num_fmt:
+                    cell.number_format = num_fmt
+
+        if export_rows:
+            ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(export_rows) + 1}"
+
+        fixed_widths = {
+            1: 15,
+            2: 14,
+            3: 32,
+            4: 30,
+            5: 13,
+            6: 13,
+            7: 18,
+            8: 36,
+            9: 34,
+            10: 30,
+            11: 22,
+            12: 16,
+        }
+        for col_idx, width in fixed_widths.items():
+            ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+        buffer = io.BytesIO()
+        wb.save(buffer)
+        buffer.seek(0)
+        return buffer

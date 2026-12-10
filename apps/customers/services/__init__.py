@@ -16,6 +16,7 @@ from .accounts_receivables import (
 from .customer_agreements import (
     CustomerAgreementsService,
     CustomerAgreementsStats,
+    CustomerAgreementsExports,
     CustomerAgreementNotFound,
     CommercialBenefitNotFound,
     MarginValidationException,
@@ -35,6 +36,7 @@ __all__ = [
     'AccountsReceivableNotFound',
     'CustomerAgreementsService',
     'CustomerAgreementsStats',
+    'CustomerAgreementsExports',
     'CustomerAgreementNotFound',
     'CommercialBenefitNotFound',
     'MarginValidationException',

@@ -1228,6 +1228,7 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
             'management_route_customertype': ('routes', 3),
             'customertype_productclass_product': ('customers', 3),
             'customertype_customer_productclass_product': ('customers', 4),
+            'productclass_customertype_customer_product': ('customers', 4),
             'management_route_productclass_customertype_customer': ('routes', 5),
         }
         for dim_key, (perspective, depth) in expected.items():
@@ -1250,7 +1251,11 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
         customer_tx = tx_service.read_transactions_by_allowed_customers()
         route_tx = tx_service.read_transactions_by_allowed_routes()
 
-        for dim_key in ('customertype_productclass_product', 'customertype_customer_productclass_product'):
+        for dim_key in (
+            'customertype_productclass_product',
+            'customertype_customer_productclass_product',
+            'productclass_customertype_customer_product',
+        ):
             fs = YearlySaleBreakdownFilter(
                 data={'dimension': dim_key, 'route': [self.route_a.id]},
                 queryset=customer_tx,
@@ -2157,6 +2162,155 @@ class YearlySaleBreakdownAggregatesTestCase(TestCase):
                             cols = pq.read_table(io.BytesIO(data)).column_names
                         has_profit = any(c.startswith('Utilidad ') for c in cols)
                         self.assertEqual(has_profit, expect_profit)
+
+    def test_productclass_customertype_customer_product_hierarchy_views_and_exports(self):
+        """
+        receives no parameters and verifies the four level productclass to customer type dimension across services, views, and exports.
+        returns none after asserting customer assignment filtering, lazy child rendering, and multi format export columns.
+        raises assertionerror if aggregates, template indentation, or export datasets diverge from expected values.
+        """
+        dim_key = 'productclass_customertype_customer_product'
+        tx_service = SaleTransactionsService(user=self.user)
+        base_qs = tx_service.read_transactions_by_allowed_customers()
+
+        filter_set = YearlySaleBreakdownFilter(
+            data={'dimension': dim_key, 'route': [self.route_a.id]},
+            queryset=base_qs,
+        )
+        self.assertTrue(filter_set.is_valid(), filter_set.errors)
+
+        service = YearlySaleBreakdownService(
+            queryset=filter_set.qs,
+            dimension=dim_key,
+            user=self.user,
+            cleaned_data=filter_set.form.cleaned_data,
+            expanded_years=[2025],
+        )
+
+        l1_ids = [row['product_class_id'] for row in service.get_level_1_queryset()]
+        self.assertEqual(l1_ids, [self.class_analgesic.id, self.class_antibiotic.id])
+
+        l1_items = service.get_level_1_items(l1_ids)
+        self.assertEqual(len(l1_items), 2)
+        self.assertTrue(l1_items[0]['is_class'])
+        self.assertTrue(l1_items[0]['has_children'])
+
+        l2_types = service.get_level_children(
+            target_level=2,
+            parent_filters={'l1_id': self.class_analgesic.id, 'parent_node_id': f'n1_{self.class_analgesic.id}'},
+        )
+        self.assertEqual([t['id'] for t in l2_types], [self.customer_type.id])
+        self.assertTrue(l2_types[0]['is_customer_type'])
+        self.assertTrue(l2_types[0]['has_children'])
+
+        l3_customers = service.get_level_children(
+            target_level=3,
+            parent_filters={
+                'l1_id': self.class_analgesic.id,
+                'l2_id': self.customer_type.id,
+                'parent_node_id': l2_types[0]['node_id'],
+            },
+        )
+        self.assertEqual([c['id'] for c in l3_customers], [self.customer_1.id])
+        self.assertTrue(l3_customers[0]['is_customer'])
+        self.assertTrue(l3_customers[0]['has_children'])
+
+        l4_products = service.get_level_children(
+            target_level=4,
+            parent_filters={
+                'l1_id': self.class_analgesic.id,
+                'l2_id': self.customer_type.id,
+                'l3_id': self.customer_1.id,
+                'parent_node_id': l3_customers[0]['node_id'],
+            },
+        )
+        l4_map = {p['id']: p for p in l4_products}
+        self.assertEqual(set(l4_map.keys()), {self.prod_paracetamol.id, self.prod_ibuprofen.id})
+        self.assertFalse(l4_map[self.prod_paracetamol.id]['has_children'])
+        self.assertTrue(l4_map[self.prod_paracetamol.id]['is_product'])
+        ibu_2025 = next(t for t in l4_map[self.prod_ibuprofen.id]['totals'] if t['year'] == 2025)
+        self.assertAlmostEqual(ibu_2025['net'], 15000.0, places=2)
+
+        self.client.force_login(self.user)
+        main_resp = self.client.get(
+            reverse('analytics:yearly_sale_breakdown_view'),
+            {'dimension': dim_key, 'route': [self.route_a.id], 'expanded_years': '2025'},
+        )
+        self.assertEqual(main_resp.status_code, 200)
+        main_html = main_resp.content.decode('utf-8')
+        self.assertIn('Clase de producto → Tipo de cliente → Cliente → Producto', main_html)
+        self.assertIn('Analgésicos', main_html)
+        self.assertNotIn('PC_ANALG', main_html)
+
+        children_url = reverse('analytics:yearly_sale_breakdown_children_view')
+        l2_resp = self.client.get(children_url, {
+            'dimension': dim_key,
+            'level': '2',
+            'l1_id': self.class_analgesic.id,
+            'parent_node_id': f'n1_{self.class_analgesic.id}',
+            'route': [self.route_a.id],
+            'expanded_years': '2025',
+        })
+        self.assertEqual(l2_resp.status_code, 200)
+        l2_html = l2_resp.content.decode('utf-8')
+        self.assertIn('pl-8', l2_html)
+        self.assertIn('Independiente', l2_html)
+        self.assertNotIn('CT_IND', l2_html)
+        self.assertIn(f'l2_id={self.customer_type.id}', l2_html)
+
+        l3_resp = self.client.get(children_url, {
+            'dimension': dim_key,
+            'level': '3',
+            'l1_id': self.class_analgesic.id,
+            'l2_id': self.customer_type.id,
+            'parent_node_id': l2_types[0]['node_id'],
+            'route': [self.route_a.id],
+            'expanded_years': '2025',
+        })
+        self.assertEqual(l3_resp.status_code, 200)
+        l3_html = l3_resp.content.decode('utf-8')
+        self.assertIn('pl-16', l3_html)
+        self.assertIn(self.customer_1.id.upper(), l3_html)
+        self.assertIn(f'l3_id={self.customer_1.id}', l3_html)
+
+        l4_resp = self.client.get(children_url, {
+            'dimension': dim_key,
+            'level': '4',
+            'l1_id': self.class_analgesic.id,
+            'l2_id': self.customer_type.id,
+            'l3_id': self.customer_1.id,
+            'parent_node_id': l3_customers[0]['node_id'],
+            'route': [self.route_a.id],
+            'expanded_years': '2025',
+        })
+        self.assertEqual(l4_resp.status_code, 200)
+        l4_html = l4_resp.content.decode('utf-8')
+        self.assertIn('pl-24', l4_html)
+        self.assertIn(self.prod_paracetamol.id.upper(), l4_html)
+        self.assertIn(self.prod_ibuprofen.id.upper(), l4_html)
+
+        exporter = YearlySaleBreakdownExports(breakdown_service=service)
+        csv_rows = list(csv.reader(io.StringIO(exporter.export_yearly_sale_breakdown_csv(is_seller=False).getvalue().decode('utf-8-sig'))))
+        expected_cols = [
+            'ID Clase de Producto',
+            'Clase de Producto',
+            'ID Tipo de Cliente',
+            'Tipo de Cliente',
+            'ID Cliente',
+            'Cliente',
+            'ID Ruta Asignada',
+            'Ruta Asignada',
+            'Gerencia de Ruta',
+            'ID Producto',
+            'Producto',
+        ]
+        self.assertEqual(csv_rows[0][:len(expected_cols)], expected_cols)
+        json_records = json.loads(exporter.export_yearly_sale_breakdown_json(is_seller=False).getvalue().decode('utf-8'))
+        self.assertEqual(len(json_records), 3)
+        self.assertEqual({r['ID Cliente'] for r in json_records}, {self.customer_1.id})
+        parquet_table = pq.read_table(exporter.export_yearly_sale_breakdown_parquet(is_seller=False))
+        self.assertEqual(parquet_table.num_rows, 3)
+        self.assertIn('Utilidad 2025', parquet_table.column_names)
 
 
 class CustomerKpisAgreementsTestCase(TestCase):
