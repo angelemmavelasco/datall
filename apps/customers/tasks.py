@@ -3,12 +3,18 @@ import time
 import traceback
 
 from django.core.files import File
+from django.core.files.base import ContentFile
 from django.db import OperationalError
+from django.http import QueryDict
 from django.utils import timezone
 
 from apps.core.models import GeneratedReport, User
+from apps.customers.filters import CustomerAgreementFilter
 from apps.customers.models import CustomerAgreement
-from apps.customers.services.customer_agreements import CustomerAgreementsService
+from apps.customers.services.customer_agreements import (
+    CustomerAgreementsExports,
+    CustomerAgreementsService,
+)
 
 
 def upload_agreement_document_task(
@@ -180,3 +186,56 @@ def evaluate_customer_agreements_task(
             except Exception:
                 pass
         return False
+
+
+def generate_customer_agreements_report_task(
+    user_id: int,
+    req_data: dict | str,
+    cleaned_data: dict,
+    report_id: int | None = None,
+) -> bool:
+    """
+    receives a user id, request filter data, cleaned filters, and an optional generated report id.
+    returns true after building the global agreements excel workbook and persisting it to the report record.
+    raises user doesnotexist, generatedreport doesnotexist, or export errors after marking the report failed.
+    """
+    try:
+        user = User.objects.get(id=user_id)
+
+        if isinstance(req_data, str):
+            q_data = QueryDict(req_data)
+        else:
+            q_data = req_data
+
+        service = CustomerAgreementsService(user=user)
+        agreements_qs = service.read_agreements()
+        filter_set = CustomerAgreementFilter(q_data or None, queryset=agreements_qs, request=user)
+        filtered_qs = filter_set.qs
+
+        exports_service = CustomerAgreementsExports(agreements_service=service)
+        excel_file = exports_service.export_agreements_excel(qs=filtered_qs)
+        file_bytes = excel_file.getvalue()
+
+        if report_id:
+            report = GeneratedReport.objects.get(id=report_id)
+            filename = f"reporte_convenios_comerciales_{timezone.localtime().strftime('%Y%m%d_%H%M%S')}.xlsx"
+            report.file.save(filename, ContentFile(file_bytes), save=False)
+            report.file_size = len(file_bytes)
+            report.status = GeneratedReport.Status.COMPLETED
+            report.completed_at = timezone.now()
+            report.is_seen = False
+            report.save()
+
+        return True
+    except Exception as e:
+        if report_id:
+            try:
+                report = GeneratedReport.objects.get(id=report_id)
+                report.status = GeneratedReport.Status.FAILED
+                report.error_message = str(e)
+                report.completed_at = timezone.now()
+                report.is_seen = False
+                report.save()
+            except Exception:
+                pass
+        raise e

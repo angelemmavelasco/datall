@@ -14,6 +14,14 @@ Convenios comerciales
         {% include available_actions %}
     {% endif %}
 
+    <a id="agreement-export-link"
+       data-base-url="{% url 'customers:customer_agreement_export_view' %}"
+       href="{% url 'customers:customer_agreement_export_view' %}{% if query_string %}?{{ query_string }}{% endif %}"
+       class="hover:text-hover text-strong transition-colors cursor-pointer shrink-0 flex items-center gap-1">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-spreadsheet"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 13h2"/><path d="M14 13h2"/><path d="M8 17h2"/><path d="M14 17h2"/></svg>
+        <span>Exportar</span>
+    </a>
+
     <button onclick="toggleFilters()" class="hover:text-hover text-strong transition-colors cursor-pointer shrink-0 flex items-center gap-1">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-sliders-horizontal-icon lucide-sliders-horizontal"> <path d="M10 5H3" /><path d="M12 19H3" /><path d="M14 3v4" /><path d="M16 17v4" /><path d="M21 12h-9" /><path d="M21 19h-5" /><path d="M21 5h-7" /><path d="M8 10v4" /><path d="M8 12H3" /></svg>
         <span>
@@ -289,8 +297,21 @@ Convenios comerciales
                 });
             };
 
+            const syncExportLink = () => {
+                const exportLink = document.getElementById('agreement-export-link');
+                if (!exportLink) return;
+                const baseUrl = exportLink.dataset.baseUrl || exportLink.getAttribute('href').split('?')[0];
+                const params = new URLSearchParams(window.location.search);
+                params.delete('page');
+                const qs = params.toString();
+                exportLink.href = qs ? `${baseUrl}?${qs}` : baseUrl;
+            };
+
             initFilters();
+            syncExportLink();
             document.body.addEventListener('htmx:afterSwap', initFilters);
+            document.body.addEventListener('htmx:afterSettle', syncExportLink);
+            window.addEventListener('popstate', syncExportLink);
         });
     </script>
 </form>

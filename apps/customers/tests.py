@@ -2726,3 +2726,282 @@ class CommercialBenefitAndDiscountAgreementsTests(TestCase):
         ).order_by('-id').first()
         self.assertIsNotNone(failed_q)
         self.assertIn('redis down', failed_q.error_message)
+
+    def test_customer_agreement_export_excel_rules_filters_and_permissions(self):
+        """
+        receives no parameters and verifies excel agreement export rules, filters, and role permissions.
+        returns none after asserting periodic versus at_end targets, class restricted sales, compliance, and masking.
+        raises assertionerror if exported headers, calculations, filter scoping, or seller permissions fail.
+        """
+        import io
+        import os
+        import openpyxl
+        from unittest.mock import patch
+        from django.contrib.auth.models import Group
+        from apps.core.models import GeneratedReport
+        from apps.customers.models import DiscountApplicationModeChoices
+        from apps.sales.models import UserRouteAccess
+
+        fixed_benefit = self.admin_service.create_commercial_benefit(
+            benefit_type=CommercialBenefitTypeChoices.PHYSICAL_ITEM,
+            name='Congelador Export',
+            cost=Decimal('3500.00'),
+        )
+        pct_benefit = self.admin_service.create_commercial_benefit(
+            benefit_type=CommercialBenefitTypeChoices.PERCENTAGE_DISCOUNT,
+            name='Descuento Export',
+            cost=Decimal('5.00'),
+        )
+
+        agr_periodic_cls_a = self.admin_service.create_customer_agreement(
+            customer_id=self.customer.id,
+            benefit_id=fixed_benefit.id,
+            doc_id='EXP-PER-A',
+            agreement_type=AgreementTypeChoices.SHORT_TERM,
+            evaluation_mode=EvaluationModeChoices.PERIODIC,
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 2, 28),
+            global_target_amount=Decimal('10000.00'),
+            target_frequency=PeriodicityChoices.MONTHLY,
+            growth_value=Decimal('10.00'),
+            growth_frequency=PeriodicityChoices.MONTHLY,
+            participating_classes_data=[
+                {'product_class_id': 'CLS_A', 'is_mandatory': True, 'required_target': Decimal('6000.00')},
+            ],
+            margin_warning_accepted=True,
+        )
+
+        agr_at_end_mixed = self.admin_service.create_customer_agreement(
+            customer_id=self.customer.id,
+            benefit_id=pct_benefit.id,
+            doc_id='EXP-END-MIX',
+            agreement_type=AgreementTypeChoices.SHORT_TERM,
+            evaluation_mode=EvaluationModeChoices.AT_END,
+            discount_application_mode=DiscountApplicationModeChoices.AT_END,
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 3, 31),
+            global_target_amount=Decimal('15000.00'),
+            target_frequency=PeriodicityChoices.MONTHLY,
+            participating_classes_data=[
+                {'product_class_id': 'CLS_A', 'is_mandatory': True, 'required_target': Decimal('8000.00')},
+                {'product_class_id': 'CLS_B', 'is_mandatory': False, 'required_target': Decimal('0.00')},
+            ],
+            margin_warning_accepted=True,
+        )
+
+        agr_unrestricted = self.admin_service.create_customer_agreement(
+            customer_id=self.customer.id,
+            benefit_id=fixed_benefit.id,
+            doc_id='EXP-ALL-CLS',
+            agreement_type=AgreementTypeChoices.SHORT_TERM,
+            evaluation_mode=EvaluationModeChoices.PERIODIC,
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 1, 31),
+            global_target_amount=Decimal('25000.00'),
+            target_frequency=PeriodicityChoices.MONTHLY,
+            participating_classes_data=[],
+            margin_warning_accepted=True,
+        )
+
+        agr_future = self.admin_service.create_customer_agreement(
+            customer_id=self.customer.id,
+            benefit_id=fixed_benefit.id,
+            doc_id='EXP-FUT-01',
+            agreement_type=AgreementTypeChoices.SHORT_TERM,
+            evaluation_mode=EvaluationModeChoices.PERIODIC,
+            start_date=date(2028, 1, 1),
+            end_date=date(2028, 2, 29),
+            global_target_amount=Decimal('0.00'),
+            target_frequency=PeriodicityChoices.MONTHLY,
+            participating_classes_data=[],
+            margin_warning_accepted=True,
+        )
+
+        client = Client()
+        client.force_login(self.admin)
+
+        list_resp = client.get(reverse('customers:customer_agreement_list_view'), {'search': 'EXP-'})
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertContains(list_resp, 'id="agreement-export-link"')
+        self.assertContains(list_resp, 'search=EXP-')
+
+        with patch('apps.customers.exports.async_task') as mock_async:
+            export_resp = client.get(reverse('customers:customer_agreement_export_view'))
+
+        self.assertEqual(export_resp.status_code, 200)
+        self.assertEqual(
+            export_resp['Content-Type'],
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        self.assertIn('reporte_convenios_comerciales_', export_resp['Content-Disposition'])
+        mock_async.assert_called_once()
+        task_name, rep_id, temp_path, _ = mock_async.call_args[0]
+        self.assertEqual(task_name, 'apps.core.tasks.save_generated_report_file_task')
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        self.assertEqual(
+            GeneratedReport.objects.get(pk=rep_id).module_name,
+            'customer_agreements_export',
+        )
+
+        wb = openpyxl.load_workbook(io.BytesIO(export_resp.content))
+        ws = wb.active
+        headers = [ws.cell(row=1, column=c).value for c in range(1, 13)]
+        self.assertEqual(
+            headers,
+            [
+                'ID Convenio',
+                'ID Cliente',
+                'Nombre Cliente',
+                'Beneficio Otorgado',
+                'Mes Inicio',
+                'Mes Fin',
+                'Objetivo Global',
+                'Clases Participantes',
+                'Clases Complementarias',
+                'Clases Obligatorias',
+                'Venta Neta a la Fecha',
+                'Alcance Global',
+            ],
+        )
+
+        rows_by_doc = {}
+        for r in range(2, ws.max_row + 1):
+            doc_val = ws.cell(row=r, column=1).value
+            rows_by_doc[doc_val] = [ws.cell(row=r, column=c).value for c in range(1, 13)]
+
+        row_per = rows_by_doc[agr_periodic_cls_a.doc_id]
+        self.assertEqual(row_per[1], self.customer.id)
+        self.assertEqual(row_per[2], self.customer.name.title())
+        self.assertIn('$3,500.00', row_per[3])
+        self.assertEqual(row_per[4], '2026-01')
+        self.assertEqual(row_per[5], '2026-02')
+        self.assertAlmostEqual(row_per[6], 21000.00, places=2)
+        self.assertEqual(row_per[7], 'Clase Alimentos')
+        self.assertEqual(row_per[8], 'Ninguna')
+        self.assertEqual(row_per[9], 'Clase Alimentos')
+        self.assertAlmostEqual(row_per[10], 20000.00, places=2)
+        self.assertAlmostEqual(row_per[11], 20000.00 / 21000.00, places=4)
+
+        row_end = rows_by_doc[agr_at_end_mixed.doc_id]
+        self.assertIn('5.00%', row_end[3])
+        self.assertAlmostEqual(row_end[6], 45000.00, places=2)
+        self.assertEqual(row_end[7], 'Clase Alimentos, Clase Farmacia')
+        self.assertEqual(row_end[8], 'Clase Farmacia')
+        self.assertEqual(row_end[9], 'Clase Alimentos')
+        self.assertAlmostEqual(row_end[10], 40000.00, places=2)
+        self.assertAlmostEqual(row_end[11], 40000.00 / 45000.00, places=4)
+
+        row_all = rows_by_doc[agr_unrestricted.doc_id]
+        self.assertAlmostEqual(row_all[6], 25000.00, places=2)
+        self.assertEqual(row_all[7], 'Todas')
+        self.assertEqual(row_all[8], 'Ninguna')
+        self.assertEqual(row_all[9], 'Ninguna')
+        self.assertAlmostEqual(row_all[10], 20000.00, places=2)
+        self.assertAlmostEqual(row_all[11], 0.80, places=4)
+
+        row_fut = rows_by_doc[agr_future.doc_id]
+        self.assertAlmostEqual(row_fut[6], 0.00, places=2)
+        self.assertAlmostEqual(row_fut[10], 0.00, places=2)
+        self.assertAlmostEqual(row_fut[11], 0.00, places=4)
+
+        with patch('apps.customers.exports.async_task') as mock_filt_async:
+            filtered_resp = client.get(
+                reverse('customers:customer_agreement_export_view'),
+                {'search': 'EXP-END-MIX'},
+            )
+        _, _, filt_temp, _ = mock_filt_async.call_args[0]
+        if os.path.exists(filt_temp):
+            os.remove(filt_temp)
+        wb_filt = openpyxl.load_workbook(io.BytesIO(filtered_resp.content))
+        ws_filt = wb_filt.active
+        self.assertEqual(ws_filt.max_row, 2)
+        self.assertEqual(ws_filt.cell(row=2, column=1).value, 'EXP-END-MIX')
+
+        no_access_user = User.objects.create_user(
+            username='agr_no_access_user',
+            email='no_access@datall.local',
+            is_staff=False,
+            is_superuser=False,
+        )
+        no_access_client = Client()
+        no_access_client.force_login(no_access_user)
+        with patch('apps.customers.exports.async_task') as mock_out_async:
+            out_resp = no_access_client.get(reverse('customers:customer_agreement_export_view'))
+        _, _, out_temp, _ = mock_out_async.call_args[0]
+        if os.path.exists(out_temp):
+            os.remove(out_temp)
+        wb_out = openpyxl.load_workbook(io.BytesIO(out_resp.content))
+        self.assertEqual(wb_out.active.max_row, 1)
+
+        seller_group, _ = Group.objects.get_or_create(name='vendedor')
+        seller_user = User.objects.create_user(
+            username='agr_export_seller',
+            email='agr_seller@datall.local',
+            is_staff=False,
+            is_superuser=False,
+        )
+        seller_user.groups.add(seller_group)
+        UserRouteAccess.objects.create(user=seller_user, route=self.route, can_view=True)
+
+        seller_client = Client()
+        seller_client.force_login(seller_user)
+        with patch('apps.customers.exports.async_task') as mock_seller_async:
+            seller_resp = seller_client.get(reverse('customers:customer_agreement_export_view'))
+        _, _, seller_temp, _ = mock_seller_async.call_args[0]
+        if os.path.exists(seller_temp):
+            os.remove(seller_temp)
+        wb_seller = openpyxl.load_workbook(io.BytesIO(seller_resp.content))
+        ws_seller = wb_seller.active
+        seller_rows = {
+            ws_seller.cell(row=r, column=1).value: ws_seller.cell(row=r, column=4).value
+            for r in range(2, ws_seller.max_row + 1)
+        }
+        self.assertEqual(seller_rows['EXP-PER-A'], 'Congelador Export')
+        self.assertNotIn('3,500', seller_rows['EXP-PER-A'])
+        self.assertIn('5.00%', seller_rows['EXP-END-MIX'])
+
+        import tempfile
+        from django.core.files.storage import FileSystemStorage
+        from apps.customers.tasks import generate_customer_agreements_report_task
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            local_storage = FileSystemStorage(location=tmp_dir)
+            with patch.object(GeneratedReport._meta.get_field('file'), 'storage', local_storage):
+                bg_report = GeneratedReport.objects.create(
+                    user=self.admin,
+                    title='Reporte BG Convenios',
+                    module_name='customer_agreements_export',
+                    status=GeneratedReport.Status.PENDING,
+                )
+                ok = generate_customer_agreements_report_task(
+                    user_id=self.admin.pk,
+                    req_data='search=EXP-END-MIX',
+                    cleaned_data={},
+                    report_id=bg_report.id,
+                )
+                self.assertTrue(ok)
+                bg_report.refresh_from_db()
+                self.assertEqual(bg_report.status, GeneratedReport.Status.COMPLETED)
+                self.assertFalse(bg_report.is_seen)
+                self.assertGreater(bg_report.file_size, 0)
+                with bg_report.file.open('rb') as saved_xlsx:
+                    wb_bg = openpyxl.load_workbook(io.BytesIO(saved_xlsx.read()))
+                self.assertEqual(wb_bg.active.max_row, 2)
+                self.assertEqual(wb_bg.active.cell(row=2, column=1).value, 'EXP-END-MIX')
+
+                fail_report = GeneratedReport.objects.create(
+                    user=self.admin,
+                    title='Reporte BG Fallo',
+                    module_name='customer_agreements_export',
+                    status=GeneratedReport.Status.PENDING,
+                )
+                with self.assertRaises(User.DoesNotExist):
+                    generate_customer_agreements_report_task(
+                        user_id=999999,
+                        req_data={},
+                        cleaned_data={},
+                        report_id=fail_report.id,
+                    )
+                fail_report.refresh_from_db()
+                self.assertEqual(fail_report.status, GeneratedReport.Status.FAILED)

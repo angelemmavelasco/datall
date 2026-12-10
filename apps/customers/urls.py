@@ -21,6 +21,7 @@ from .views import (
     customer_agreement_update_document_view,
     customer_agreement_evaluate_action_view,
     customer_agreement_evaluate_all_action_view,
+    customer_agreement_export_view,
     commercial_benefit_list_view,
     commercial_benefit_create_view,
     commercial_benefit_update_view,
@@ -49,6 +50,7 @@ urlpatterns = [
     path('accounts-receivable/<str:pk>/', ar_detail_view, name='ar_detail_view'),
     
     path('agreements/', customer_agreement_list_view, name='customer_agreement_list_view'),
+    path('agreements/export/', customer_agreement_export_view, name='customer_agreement_export_view'),
     path('agreements/evaluate-all/', customer_agreement_evaluate_all_action_view, name='customer_agreement_evaluate_all_action_view'),
     path('agreements/create/', customer_agreement_create_view, name='customer_agreement_create_view'),
     path('agreements/validate-margin/', customer_agreement_validate_margin_view, name='customer_agreement_validate_margin_view'),
