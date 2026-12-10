@@ -2566,3 +2566,163 @@ class CommercialBenefitAndDiscountAgreementsTests(TestCase):
         valid_file = SimpleUploadedFile("no_perm.pdf", b"%PDF-1.4 data", content_type="application/pdf")
         with self.assertRaises(PermissionsError):
             outsider_service.queue_agreement_document_upload(agreement=created, file_obj=valid_file)
+
+    def test_background_bulk_agreements_evaluation_action_task_and_notifications(self):
+        """
+        receives no parameters and verifies background bulk agreement evaluation across view, service, task, and notifications.
+        returns none after asserting queuing, duplicate guard, db period updates, report notifications, and permission checks.
+        raises assertionerror if task execution, database updates, or rendered notification labels diverge from expectations.
+        """
+        from unittest.mock import patch
+        from apps.core.models import GeneratedReport
+        from apps.customers.tasks import evaluate_customer_agreements_task
+
+        benefit = self.admin_service.create_commercial_benefit(
+            benefit_type=CommercialBenefitTypeChoices.PHYSICAL_ITEM,
+            name='Equipo Eval Masiva',
+            cost=Decimal('2000.00'),
+        )
+        agr_one = self.admin_service.create_customer_agreement(
+            customer_id=self.customer.id,
+            benefit_id=benefit.id,
+            agreement_type=AgreementTypeChoices.SHORT_TERM,
+            evaluation_mode=EvaluationModeChoices.PERIODIC,
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 2, 28),
+            global_target_amount=Decimal('15000.00'),
+            target_frequency=PeriodicityChoices.MONTHLY,
+            participating_classes_data=[
+                {'product_class_id': 'CLS_A', 'is_mandatory': True, 'required_target': Decimal('8000.00')},
+            ],
+            margin_warning_accepted=True,
+        )
+        agr_two = self.admin_service.create_customer_agreement(
+            customer_id=self.customer.id,
+            benefit_id=benefit.id,
+            agreement_type=AgreementTypeChoices.SHORT_TERM,
+            evaluation_mode=EvaluationModeChoices.PERIODIC,
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 1, 31),
+            global_target_amount=Decimal('10000.00'),
+            target_frequency=PeriodicityChoices.MONTHLY,
+            margin_warning_accepted=True,
+        )
+
+        agr_one.evaluation_periods.update(
+            achieved_global_sales=Decimal('0.00'),
+            status=PeriodStatusChoices.FAILED,
+        )
+        agr_two.evaluation_periods.update(
+            achieved_global_sales=Decimal('0.00'),
+            status=PeriodStatusChoices.FAILED,
+        )
+
+        outsider_client = Client()
+        outsider_client.force_login(self.outsider_user)
+        outsider_list = outsider_client.get(reverse('customers:customer_agreement_list_view'))
+        self.assertEqual(outsider_list.status_code, 200)
+        self.assertNotContains(outsider_list, 'Evaluar convenios')
+
+        with patch('apps.customers.services.customer_agreements.async_task') as mock_outsider_async:
+            outsider_post = outsider_client.post(reverse('customers:customer_agreement_evaluate_all_action_view'))
+        self.assertEqual(outsider_post.status_code, 302)
+        mock_outsider_async.assert_not_called()
+        self.assertEqual(
+            GeneratedReport.objects.filter(module_name='customer_agreements_evaluation').count(),
+            0,
+        )
+
+        client = Client()
+        client.force_login(self.admin)
+        list_idle = client.get(reverse('customers:customer_agreement_list_view'))
+        self.assertEqual(list_idle.status_code, 200)
+        self.assertContains(list_idle, 'Evaluar convenios')
+
+        with patch('apps.customers.services.customer_agreements.async_task') as mock_async:
+            post_resp = client.post(reverse('customers:customer_agreement_evaluate_all_action_view'))
+            second_post_resp = client.post(reverse('customers:customer_agreement_evaluate_all_action_view'))
+
+        self.assertEqual(post_resp.status_code, 302)
+        self.assertEqual(second_post_resp.status_code, 302)
+        mock_async.assert_called_once()
+        task_name, queued_user_id, report_id, queued_agr_id, queued_include_all = mock_async.call_args[0]
+        self.assertEqual(task_name, 'apps.customers.tasks.evaluate_customer_agreements_task')
+        self.assertEqual(queued_user_id, self.admin.pk)
+        self.assertIsNone(queued_agr_id)
+        self.assertTrue(queued_include_all)
+
+        report = GeneratedReport.objects.get(pk=report_id)
+        self.assertEqual(report.status, GeneratedReport.Status.PENDING)
+        self.assertEqual(report.module_name, 'customer_agreements_evaluation')
+
+        list_pending = client.get(reverse('customers:customer_agreement_list_view'))
+        self.assertContains(list_pending, 'Evaluar convenios')
+        self.assertNotContains(list_pending, 'Evaluando convenios...')
+
+        reports_pending = client.get(reverse('core:user_reports_partial_view'))
+        self.assertEqual(reports_pending.status_code, 200)
+        self.assertContains(reports_pending, 'Evaluando convenios...')
+
+        self.assertTrue(
+            evaluate_customer_agreements_task(
+                queued_user_id,
+                report_id,
+                queued_agr_id,
+                queued_include_all,
+            )
+        )
+
+        p1_one = agr_one.evaluation_periods.order_by('period_number').first()
+        p1_two = agr_two.evaluation_periods.order_by('period_number').first()
+        self.assertEqual(p1_one.achieved_global_sales, Decimal('20000.00'))
+        self.assertEqual(p1_one.status, PeriodStatusChoices.ACHIEVED)
+        self.assertEqual(p1_two.achieved_global_sales, Decimal('20000.00'))
+        self.assertEqual(p1_two.status, PeriodStatusChoices.ACHIEVED)
+
+        report.refresh_from_db()
+        self.assertEqual(report.status, GeneratedReport.Status.COMPLETED)
+        self.assertFalse(report.is_seen)
+        self.assertEqual(report.filters.get('agreements_count'), 2)
+        self.assertEqual(report.filters.get('periods_count'), 3)
+        self.assertIn('3 periodos actualizados en 2 convenios', report.error_message)
+
+        reports_done = client.get(reverse('core:user_reports_partial_view'))
+        self.assertEqual(reports_done.status_code, 200)
+        self.assertContains(reports_done, 'Evaluado')
+        self.assertContains(reports_done, '2 convenios · 3 periodos')
+        self.assertContains(reports_done, '3 periodos actualizados en 2 convenios')
+        self.assertContains(reports_done, 'Recarga la página para ver los datos actualizados.')
+
+        list_done = client.get(reverse('customers:customer_agreement_list_view'))
+        self.assertContains(list_done, 'Evaluar convenios')
+        self.assertNotContains(list_done, 'Evaluando convenios...')
+
+        missing_user_rep = GeneratedReport.objects.create(
+            user=self.admin,
+            title='Missing User Eval',
+            module_name='customer_agreements_evaluation',
+            status=GeneratedReport.Status.PENDING,
+        )
+        self.assertFalse(evaluate_customer_agreements_task(999999, missing_user_rep.id, None, True))
+        missing_user_rep.refresh_from_db()
+        self.assertEqual(missing_user_rep.status, GeneratedReport.Status.FAILED)
+
+        unauth_rep = GeneratedReport.objects.create(
+            user=self.outsider_user,
+            title='Unauth Eval',
+            module_name='customer_agreements_evaluation',
+            status=GeneratedReport.Status.PENDING,
+        )
+        self.assertFalse(evaluate_customer_agreements_task(self.outsider_user.pk, unauth_rep.id, None, True))
+        unauth_rep.refresh_from_db()
+        self.assertEqual(unauth_rep.status, GeneratedReport.Status.FAILED)
+
+        with patch('apps.customers.services.customer_agreements.async_task', side_effect=RuntimeError('redis down')):
+            with self.assertRaises(ServiceError):
+                self.admin_service.queue_agreements_evaluation(include_all=True)
+        failed_q = GeneratedReport.objects.filter(
+            module_name='customer_agreements_evaluation',
+            status=GeneratedReport.Status.FAILED,
+        ).order_by('-id').first()
+        self.assertIsNotNone(failed_q)
+        self.assertIn('redis down', failed_q.error_message)

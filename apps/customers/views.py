@@ -758,9 +758,10 @@ def customer_agreement_list_view(request):
     stats_service = CustomerAgreementsStats(agreements_service=service)
 
     can_create_agreement = service.has_full_access
+    can_evaluate_agreements = service.has_full_access
     can_view_benefits = service.can_view_commercial_benefits
     available_actions = None
-    if can_create_agreement or can_view_benefits:
+    if can_create_agreement or can_view_benefits or can_evaluate_agreements:
         available_actions = 'customers/customer_agreements/partials/agreement_list__actions.html'
 
     agreements_qs = service.read_agreements()
@@ -785,6 +786,7 @@ def customer_agreement_list_view(request):
         'page_obj': page_obj,
         'available_actions': available_actions,
         'can_create_agreement': can_create_agreement,
+        'can_evaluate_agreements': can_evaluate_agreements,
         'can_view_benefits': can_view_benefits,
         'filter': agreement_filter,
     }
@@ -1348,6 +1350,34 @@ def customer_agreement_evaluate_action_view(request, pk: int):
     except Exception as e:
         messages.error(request, f"Error durante la evaluación: {str(e)}")
     return redirect('customers:customer_agreement_detail_view', pk=pk)
+
+
+@login_required
+@require_POST
+def customer_agreement_evaluate_all_action_view(request):
+    """
+    receives an authenticated post request to enqueue background evaluation for all commercial agreements.
+    returns a redirect to the agreements list view with a django notification message for the user.
+    raises no unhandled exceptions and reports permission or queueing errors via django messages.
+    """
+    service = CustomerAgreementsService(user=request.user)
+    try:
+        _, created = service.queue_agreements_evaluation(include_all=True)
+        if created:
+            messages.success(
+                request,
+                "Evaluación masiva de convenios iniciada en segundo plano. Te notificaremos en 'Mis Archivos' al finalizar."
+            )
+        else:
+            messages.info(
+                request,
+                "Ya existe una evaluación masiva de convenios en proceso. Te notificaremos en 'Mis Archivos' al finalizar."
+            )
+    except PermissionsError as pe:
+        messages.error(request, str(pe))
+    except Exception as e:
+        messages.error(request, f"Error al iniciar la evaluación de convenios: {str(e)}")
+    return redirect('customers:customer_agreement_list_view')
 
 
 def _parse_bool_flag(raw_value, default: bool = True) -> bool:

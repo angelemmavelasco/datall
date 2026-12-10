@@ -30,7 +30,7 @@
         </div>
 
         {% if rep.status == 'completed' and rep.error_message %}
-            {% if rep.module_name == 'uploads' or rep.module_name == 'customer_agreements' %}
+            {% if rep.module_name == 'uploads' or rep.module_name == 'customer_agreements' or rep.module_name == 'customer_agreements_evaluation' %}
             <p class="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1 leading-snug">
                 {{ rep.error_message }}
             </p>
@@ -54,16 +54,22 @@
                 </a>
             {% elif rep.status == 'completed' and not rep.file %}
                 <span class="text-[10px] text-muted">
-                    {{ rep.file_size|default:0|filesizeformat }}
+                    {% if rep.module_name == 'customer_agreements_evaluation' %}
+                        {{ rep.filters.agreements_count|default:0 }} convenios · {{ rep.filters.periods_count|default:0 }} periodos
+                    {% else %}
+                        {{ rep.file_size|default:0|filesizeformat }}
+                    {% endif %}
                 </span>
                 <span class="text-[10px] text-emerald-500 font-medium inline-flex items-center gap-1">
                     <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check-circle"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                    <span>{% if rep.module_name == 'customer_agreements' %}Guardado{% else %}Importado{% endif %}</span>
+                    <span>{% if rep.module_name == 'customer_agreements_evaluation' %}Evaluado{% elif rep.module_name == 'customer_agreements' %}Guardado{% else %}Importado{% endif %}</span>
                 </span>
             {% elif rep.status == 'pending' %}
                 <span class="text-[10px] text-muted italic">
                     {% if rep.module_name == 'uploads' %}
                         Procesando importación...
+                    {% elif rep.module_name == 'customer_agreements_evaluation' %}
+                        Evaluando convenios...
                     {% elif rep.module_name == 'customer_agreements' %}
                         Subiendo documento...
                     {% else %}
@@ -80,7 +86,11 @@
                 </a>
             {% elif rep.status == 'failed' and not rep.file %}
                 <span class="text-[10px] text-muted">
-                    {{ rep.file_size|default:0|filesizeformat }}
+                    {% if rep.module_name == 'customer_agreements_evaluation' %}
+                        Evaluación masiva
+                    {% else %}
+                        {{ rep.file_size|default:0|filesizeformat }}
+                    {% endif %}
                 </span>
                 <span class="text-[10px] text-red-400 font-medium inline-flex items-center gap-1">
                     <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x-circle"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>

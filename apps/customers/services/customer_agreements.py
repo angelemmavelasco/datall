@@ -1958,11 +1958,76 @@ class CustomerAgreementsService(UsersService):
 
         return report
 
-    @transaction.atomic
-    def evaluate_pending_periods(self, agreement_id: int | str | None = None, pk: int | str | None = None) -> tuple[int, int]:
+    def queue_agreements_evaluation(
+        self,
+        *,
+        agreement_id: int | str | None = None,
+        include_all: bool = True,
+    ) -> tuple[GeneratedReport, bool]:
         """
-        evaluates pending or recent periods against actual sales and updates percentage discount cost and margin.
-        receives an optional agreement id and returns a tuple with updated periods count and agreements count.
+        receives an optional agreement identifier and an include_all flag to enqueue background period evaluation.
+        returns a tuple with the tracking generated report and a boolean indicating whether a new task was queued.
+        raises permissionserror or serviceerror if the user lacks full access or task queueing fails.
+        """
+        if not self.has_full_access:
+            raise PermissionsError("No tienes permiso para evaluar los convenios comerciales.")
+
+        scope_key = f"agreement_{agreement_id}" if agreement_id else "all"
+        existing_pending = GeneratedReport.objects.filter(
+            module_name="customer_agreements_evaluation",
+            status=GeneratedReport.Status.PENDING,
+            filters__scope=scope_key,
+        ).first()
+        if existing_pending:
+            return existing_pending, False
+
+        title = (
+            f"Evaluación de convenio #{agreement_id}"
+            if agreement_id
+            else "Evaluación masiva de convenios comerciales"
+        )
+        report = GeneratedReport.objects.create(
+            user=self.user,
+            title=title,
+            module_name="customer_agreements_evaluation",
+            file=None,
+            file_size=0,
+            status=GeneratedReport.Status.PENDING,
+            filters={
+                'scope': scope_key,
+                'agreement_id': agreement_id,
+                'include_all': bool(include_all),
+            },
+        )
+
+        try:
+            async_task(
+                'apps.customers.tasks.evaluate_customer_agreements_task',
+                self.user.pk,
+                report.id,
+                agreement_id,
+                bool(include_all),
+            )
+        except Exception as exc:
+            report.status = GeneratedReport.Status.FAILED
+            report.error_message = f"No se pudo encolar la evaluación de convenios: {str(exc)}"
+            report.completed_at = timezone.now()
+            report.is_seen = False
+            report.save()
+            raise ServiceError(f"No se pudo encolar la evaluación de convenios: {str(exc)}")
+
+        return report, True
+
+    def evaluate_pending_periods(
+        self,
+        agreement_id: int | str | None = None,
+        pk: int | str | None = None,
+        include_all: bool = False,
+    ) -> tuple[int, int]:
+        """
+        receives an optional agreement identifier and an include_all flag to evaluate periods against real sales.
+        returns a tuple with the number of updated evaluation periods and distinct affected agreements.
+        raises databaseerror if querying sales transactions or bulk updating evaluation records fails.
         """
         target_agreement_id = agreement_id or pk
         today = timezone.localdate()
@@ -1978,9 +2043,13 @@ class CustomerAgreementsService(UsersService):
         )
 
         if target_agreement_id:
-            periods = periods_qs.filter(agreement_id=target_agreement_id)
+            periods_qs = periods_qs.filter(agreement_id=target_agreement_id)
+        elif include_all:
+            periods_qs = periods_qs.filter(
+                agreement_id__in=self.get_allowed_agreements().values('pk')
+            )
         else:
-            periods = periods_qs.filter(
+            periods_qs = periods_qs.filter(
                 agreement__start_date__lte=today
             ).filter(
                 Q(agreement__end_date__isnull=True) | Q(agreement__end_date__gte=limit_date)
@@ -1988,9 +2057,9 @@ class CustomerAgreementsService(UsersService):
                 Q(status=PeriodStatusChoices.PENDING) | Q(end_date__gte=limit_date)
             )
 
-        if not periods.exists():
+        periods = list(periods_qs)
+        if not periods:
             return 0, 0
-
 
         customer_ids = set()
         min_date = None
@@ -2003,11 +2072,19 @@ class CustomerAgreementsService(UsersService):
             if max_date is None or p.end_date > max_date:
                 max_date = p.end_date
 
-        sales_data = self.sale_transaction_model.objects.filter(
-            customer_id__in=customer_ids,
-            sale_date__gte=min_date,
-            sale_date__lte=max_date
-        ).values('customer_id', 'sale_date', 'product_class_id', 'net_amount', 'profit')
+        sales_data = (
+            self.sale_transaction_model.objects.filter(
+                customer_id__in=customer_ids,
+                sale_date__gte=min_date,
+                sale_date__lte=max_date,
+            )
+            .values('customer_id', 'sale_date', 'product_class_id')
+            .annotate(
+                net_amount=Sum('net_amount'),
+                profit=Sum('profit'),
+            )
+            .order_by()
+        )
 
         sales_by_customer = {}
         for row in sales_data:
@@ -2116,19 +2193,28 @@ class CustomerAgreementsService(UsersService):
 
             periods_to_update.append(period)
 
-        if class_results_to_update:
-            self.period_class_result_model.objects.bulk_update(class_results_to_update, ['achieved_class_sales'])
+        with transaction.atomic():
+            if class_results_to_update:
+                self.period_class_result_model.objects.bulk_update(
+                    class_results_to_update,
+                    ['achieved_class_sales'],
+                    batch_size=500,
+                )
 
-        if periods_to_update:
-            self.evaluation_period_model.objects.bulk_update(periods_to_update, [
-                'achieved_global_sales',
-                'amortized_benefit_cost',
-                'status',
-                'penalty_applied',
-                'observations',
-                'period_profit',
-                'period_margin',
-            ])
+            if periods_to_update:
+                self.evaluation_period_model.objects.bulk_update(
+                    periods_to_update,
+                    [
+                        'achieved_global_sales',
+                        'amortized_benefit_cost',
+                        'status',
+                        'penalty_applied',
+                        'observations',
+                        'period_profit',
+                        'period_margin',
+                    ],
+                    batch_size=500,
+                )
 
         return len(periods_to_update), len(agreements_affected)
 
