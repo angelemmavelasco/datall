@@ -2823,6 +2823,8 @@ class CommercialBenefitAndDiscountAgreementsTests(TestCase):
         list_resp = client.get(reverse('customers:customer_agreement_list_view'), {'search': 'EXP-'})
         self.assertEqual(list_resp.status_code, 200)
         self.assertContains(list_resp, 'id="agreement-export-link"')
+        self.assertContains(list_resp, 'id="agreement-filters-form"')
+        self.assertContains(list_resp, 'htmx:pushedIntoHistory')
         self.assertContains(list_resp, 'search=EXP-')
 
         with patch('apps.customers.exports.async_task') as mock_async:
@@ -2917,6 +2919,60 @@ class CommercialBenefitAndDiscountAgreementsTests(TestCase):
         ws_filt = wb_filt.active
         self.assertEqual(ws_filt.max_row, 2)
         self.assertEqual(ws_filt.cell(row=2, column=1).value, 'EXP-END-MIX')
+
+        from apps.human_resources.models import BusinessUnit
+        bu_gdl = BusinessUnit.objects.create(
+            id='bu_exp_gdl',
+            name='Guadalajara',
+            business_unit_type=BusinessUnit.BusinessUnitTypeChoices.UNIT,
+        )
+        bu_cdmx = BusinessUnit.objects.create(
+            id='bu_exp_cdmx',
+            name='CDMX',
+            business_unit_type=BusinessUnit.BusinessUnitTypeChoices.UNIT,
+        )
+        self.route.business_unit = bu_gdl
+        self.route.save(update_fields=['business_unit'])
+        route_cdmx = Route.objects.create(
+            id='R_EXP_CDMX',
+            name='Ruta CDMX',
+            route_type=self.route_type,
+            sale_channel=self.sale_channel,
+            business_unit=bu_cdmx,
+        )
+        cust_cdmx = Customer.objects.create(
+            id='CUST_CDMX',
+            name='Veterinaria CDMX',
+            customer_type=self.cust_type,
+            registration_date=date(2026, 1, 1),
+        )
+        CustomerAssignment.objects.create(customer=cust_cdmx, route=route_cdmx, start_date=date(2026, 1, 1))
+        self.admin_service.create_customer_agreement(
+            customer_id=cust_cdmx.id,
+            benefit_id=fixed_benefit.id,
+            doc_id='EXP-CDMX-01',
+            agreement_type=AgreementTypeChoices.SHORT_TERM,
+            evaluation_mode=EvaluationModeChoices.PERIODIC,
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 1, 31),
+            global_target_amount=Decimal('5000.00'),
+            target_frequency=PeriodicityChoices.MONTHLY,
+            margin_warning_accepted=True,
+        )
+
+        with patch('apps.customers.exports.async_task') as mock_bu_async:
+            bu_resp = client.get(
+                reverse('customers:customer_agreement_export_view'),
+                {'business_unit': [bu_gdl.id]},
+            )
+        _, _, bu_temp, _ = mock_bu_async.call_args[0]
+        if os.path.exists(bu_temp):
+            os.remove(bu_temp)
+        wb_bu = openpyxl.load_workbook(io.BytesIO(bu_resp.content))
+        ws_bu = wb_bu.active
+        bu_docs = {ws_bu.cell(row=r, column=1).value for r in range(2, ws_bu.max_row + 1)}
+        self.assertIn('EXP-PER-A', bu_docs)
+        self.assertNotIn('EXP-CDMX-01', bu_docs)
 
         no_access_user = User.objects.create_user(
             username='agr_no_access_user',
