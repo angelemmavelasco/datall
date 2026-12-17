@@ -574,6 +574,10 @@ class PurchaseOrderTests(TestCase):
         self.assertContains(resp_acc, '1.04 m')
         self.assertContains(resp_acc, '100.0%')
         self.assertContains(resp_acc, '1.00 m')
+        self.assertNotContains(resp_acc, 'row-boxes-cell')
+        # Columnas informativas de empaque: SKU100 (5 bultos/tarima, 10 uds/bulto) y SKU200 (52 bultos/tarima, 1 ud/bulto)
+        self.assertContains(resp_acc, 'title="Bultos o cajas que integran una tarima cerrada (50 uds/tarima)"')
+        self.assertContains(resp_acc, 'title="Piezas o unidades individuales que caben en cada bulto o caja"')
         self.assertNotContains(resp_acc, 'name="wh_qty__')
         self.assertNotContains(resp_acc, 'Cob: 1000.0%')
 

@@ -129,14 +129,14 @@
                                 <td class="p-2 font-mono text-[11px] text-secondary">Modo Separado: suma de pedidos por CEDIS. Modo Acumulado: balance global.</td>
                             </tr>
                             <tr>
-                                <td class="p-2 font-medium text-title border-r border-border">Empaque (Uds. / tarima)</td>
-                                <td class="p-2 border-r border-border">Piezas totales que integran una tarima cerrada según la ficha logística del producto.</td>
-                                <td class="p-2 font-mono text-[11px] text-secondary">Uds./tarima = Piezas por caja/bulto × Bultos/cajas por tarima.</td>
+                                <td class="p-2 font-medium text-title border-r border-border">Bultos x tarima y Unidades x bulto</td>
+                                <td class="p-2 border-r border-border">Columnas informativas de la ficha logística del producto: cuántos bultos o cajas conforman una tarima cerrada y cuántas piezas individuales caben en cada bulto/caja.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Uds./tarima = Bultos x tarima × Unidades x bulto.</td>
                             </tr>
                             <tr>
-                                <td class="p-2 font-medium text-violet-500 border-r border-border">Tarimas, <span class="text-blue-500">Bultos</span> y <span class="text-emerald-500">Uds. ordenadas</span></td>
-                                <td class="p-2 border-r border-border">Conversión automática de las unidades requeridas a tarimas cerradas hacia arriba, su equivalente en cajas y piezas finales.</td>
-                                <td class="p-2 font-mono text-[11px] text-secondary">Tarimas = TECHO(Uds. req. ÷ Uds./tarima) · Cajas = Tarimas × Bultos/tarima · Uds. ord. = Tarimas × Uds./tarima.</td>
+                                <td class="p-2 font-medium text-violet-500 border-r border-border">Tarimas y <span class="text-emerald-500">Uds. ordenadas</span></td>
+                                <td class="p-2 border-r border-border">Conversión automática de las unidades requeridas a tarimas cerradas hacia arriba y las piezas finales ordenadas (el total de cajas se muestra en la tarjeta superior).</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Tarimas = TECHO(Uds. req. ÷ Uds./tarima) · Uds. ord. = Tarimas × Bultos x tarima × Unidades x bulto.</td>
                             </tr>
                             <tr>
                                 <td class="p-2 font-medium text-cyan-500 border-r border-border">Cobertura proyectada (%)</td>
@@ -166,7 +166,7 @@
                     {{ preview.summary.total_pallets|intcomma }}
                 </span>
                 <span class="text-sm text-title">
-                    <span id="summary-boxes">{{ preview.summary.total_boxes|intcomma }}</span> cajas
+                    <span id="summary-boxes">{{ preview.summary.total_boxes|intcomma }}</span> bultos / cajas
                 </span>
             </div>
 
@@ -242,11 +242,7 @@
                         {% endfor %}
                     </select>
 
-                    <label class="inline-flex items-center gap-1.5 bg-page border border-border rounded px-2 py-1.5 text-xs text-title cursor-pointer hover:bg-hover transition-colors select-none shrink-0"
-                           title="Mostrar únicamente los productos marcados para incluir en la orden">
-                        <input type="checkbox" id="order-only-selected-toggle" class="rounded border-border bg-page cursor-pointer">
-                        <span>Solo seleccionados</span>
-                    </label>
+
                 </div>
             </div>
 
@@ -478,16 +474,16 @@
                                            class="w-20 bg-page border border-border rounded text-right p-1 text-xs font-mono focus:border-strong focus:outline-none req-qty-input order-dynamic-input {% if preview.grouping_mode == 'separado' %}text-secondary cursor-not-allowed{% else %}text-title font-bold{% endif %}">
                                 </td>
 
-                                <td class="p-2 truncate text-center font-mono text-secondary" title="Capacidad indicativa por tarima cerrada">
-                                    {{ row.units_per_pallet|intcomma }}
+                                <td class="p-2 truncate text-center font-mono text-secondary" title="Bultos o cajas que integran una tarima cerrada ({{ row.units_per_pallet|intcomma }} uds/tarima)">
+                                    {{ row.boxes_per_pallet|intcomma }}
                                 </td>
 
                                 <td class="p-2 truncate text-right font-mono font-bold text-violet-500 row-pallets-cell">
                                     {{ row.pallets_ordered|intcomma }}
                                 </td>
 
-                                <td class="p-2 truncate text-right font-mono text-blue-500 row-boxes-cell">
-                                    {{ row.boxes_ordered|intcomma }}
+                                <td class="p-2 truncate text-center font-mono text-secondary" title="Piezas o unidades individuales que caben en cada bulto o caja">
+                                    {{ row.pieces_per_box|intcomma }}
                                 </td>
 
                                 <td class="p-2 truncate text-right font-mono font-bold text-emerald-500 row-ordered-units-cell">
@@ -648,7 +644,6 @@
             tr.dataset.currentProjectedCoverageMonths = projOrd.months.toFixed(2);
 
             const palCell = tr.querySelector('.row-pallets-cell');
-            const boxCell = tr.querySelector('.row-boxes-cell');
             const ordCell = tr.querySelector('.row-ordered-units-cell');
             const covCell = tr.querySelector('.row-projected-coverage-cell');
             const covPctEl = tr.querySelector('.row-projected-coverage-pct');
@@ -656,7 +651,6 @@
             const wgtCell = tr.querySelector('.row-weight-cell');
 
             if (palCell) palCell.textContent = pallets.toLocaleString('es-MX');
-            if (boxCell) boxCell.textContent = boxes.toLocaleString('es-MX');
             if (ordCell) ordCell.textContent = orderedUnits.toLocaleString('es-MX');
             if (covPctEl) covPctEl.textContent = `${projOrd.pct.toFixed(1)}%`;
             if (covMonthsEl) covMonthsEl.textContent = `${projOrd.months.toFixed(2)} m`;
