@@ -274,6 +274,39 @@ Nueva orden de compra
         const calcForm = document.getElementById('order-calculator-form');
         if (!calcForm) return;
 
+        const warningEl = document.getElementById('order-selection-warning');
+        const showWarning = (msg) => {
+            if (!warningEl) return;
+            warningEl.textContent = msg;
+            warningEl.classList.remove('hidden');
+            warningEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        };
+        if (warningEl) {
+            warningEl.textContent = '';
+            warningEl.classList.add('hidden');
+        }
+
+        const productRows = Array.from(document.querySelectorAll('#order-calculator-results .order-product-row'));
+        const hasSelectionCheckboxes = document.querySelector('#order-calculator-results .order-product-select') !== null;
+        const selectedRows = productRows.filter(tr => {
+            const cb = tr.querySelector('.order-product-select');
+            return !cb || cb.checked;
+        });
+
+        if (hasSelectionCheckboxes && selectedRows.length === 0) {
+            showWarning('Selecciona al menos un producto para generar la orden de compra.');
+            return;
+        }
+
+        const hasPositiveQty = selectedRows.some(tr => {
+            const reqInp = tr.querySelector('.req-qty-input');
+            return (parseFloat(reqInp?.value) || 0) > 0;
+        });
+        if (productRows.length > 0 && !hasPositiveQty) {
+            showWarning('Al menos uno de los productos seleccionados debe tener una cantidad mayor a cero.');
+            return;
+        }
+
         const saveForm = document.createElement('form');
         saveForm.method = 'POST';
         saveForm.action = "{% url 'products:purchase_order_create_view' %}";
@@ -288,14 +321,32 @@ Nueva orden de compra
             saveForm.appendChild(inp);
         }
 
-        document.querySelectorAll('#order-calculator-results .order-dynamic-input').forEach(inp => {
-            if (inp.name) {
-                const hidden = document.createElement('input');
-                hidden.type = 'hidden';
-                hidden.name = inp.name;
-                hidden.value = inp.value;
-                saveForm.appendChild(hidden);
+        if (hasSelectionCheckboxes) {
+            const flagInp = document.createElement('input');
+            flagInp.type = 'hidden';
+            flagInp.name = 'has_product_selection';
+            flagInp.value = '1';
+            saveForm.appendChild(flagInp);
+        }
+
+        selectedRows.forEach(tr => {
+            const pid = tr.dataset.productId;
+            if (hasSelectionCheckboxes && pid) {
+                const selInp = document.createElement('input');
+                selInp.type = 'hidden';
+                selInp.name = 'selected_products';
+                selInp.value = pid;
+                saveForm.appendChild(selInp);
             }
+            tr.querySelectorAll('.order-dynamic-input').forEach(inp => {
+                if (inp.name) {
+                    const hidden = document.createElement('input');
+                    hidden.type = 'hidden';
+                    hidden.name = inp.name;
+                    hidden.value = inp.value;
+                    saveForm.appendChild(hidden);
+                }
+            });
         });
 
         document.body.appendChild(saveForm);

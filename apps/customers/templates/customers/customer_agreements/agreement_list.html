@@ -31,7 +31,8 @@ Convenios comerciales
 {% endblock %}
 
 {% block filters %}
-<form method="GET"
+<form id="agreement-filters-form"
+      method="GET"
       action="{% url 'customers:customer_agreement_list_view' %}"
       hx-get="{% url 'customers:customer_agreement_list_view' %}"
       hx-target="#agreement-list-content"
@@ -301,17 +302,47 @@ Convenios comerciales
                 const exportLink = document.getElementById('agreement-export-link');
                 if (!exportLink) return;
                 const baseUrl = exportLink.dataset.baseUrl || exportLink.getAttribute('href').split('?')[0];
-                const params = new URLSearchParams(window.location.search);
-                params.delete('page');
-                const qs = params.toString();
+                const cleanParams = new URLSearchParams();
+                for (const [k, v] of new URLSearchParams(window.location.search).entries()) {
+                    if (k !== 'page' && String(v).trim() !== '') {
+                        cleanParams.append(k, v);
+                    }
+                }
+                if (!cleanParams.toString()) {
+                    const filterForm = document.getElementById('agreement-filters-form');
+                    if (filterForm) {
+                        for (const [k, v] of new FormData(filterForm).entries()) {
+                            if (k !== 'page' && String(v).trim() !== '') {
+                                cleanParams.append(k, v);
+                            }
+                        }
+                    }
+                }
+                const qs = cleanParams.toString();
                 exportLink.href = qs ? `${baseUrl}?${qs}` : baseUrl;
             };
 
             initFilters();
             syncExportLink();
-            document.body.addEventListener('htmx:afterSwap', initFilters);
-            document.body.addEventListener('htmx:afterSettle', syncExportLink);
-            window.addEventListener('popstate', syncExportLink);
+
+            if (!window.__agreementExportSyncBound) {
+                window.__agreementExportSyncBound = true;
+                ['htmx:pushedIntoHistory', 'htmx:replacedInHistory', 'htmx:afterRequest', 'htmx:afterSwap', 'htmx:afterSettle'].forEach(evtName => {
+                    document.addEventListener(evtName, () => {
+                        initFilters();
+                        syncExportLink();
+                    });
+                });
+                window.addEventListener('popstate', syncExportLink);
+                window.addEventListener('pageshow', syncExportLink);
+                ['mousedown', 'click', 'contextmenu'].forEach(evtName => {
+                    document.addEventListener(evtName, function (e) {
+                        if (e.target && e.target.closest('#agreement-export-link')) {
+                            syncExportLink();
+                        }
+                    }, true);
+                });
+            }
         });
     </script>
 </form>

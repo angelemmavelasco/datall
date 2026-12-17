@@ -169,6 +169,32 @@ class PurchaseOrdersService(UsersService):
         return mapping
 
     @staticmethod
+    def calculate_coverage_metrics(
+        *,
+        current_stock: Decimal,
+        in_transit: Decimal,
+        avg_monthly: Decimal,
+        additional_units: Decimal = Decimal('0.00'),
+    ) -> tuple[Decimal, Decimal]:
+        stock = Decimal(str(current_stock or '0.00'))
+        transit = Decimal(str(in_transit or '0.00'))
+        added = max(Decimal(str(additional_units or '0.00')), Decimal('0.00'))
+        avg = Decimal(str(avg_monthly or '0.00'))
+        total_inventory = stock + transit + added
+
+        if avg > 0:
+            cov_pct = ((total_inventory / avg) * Decimal('100.0')).quantize(Decimal('0.1'))
+            cov_months = (total_inventory / avg).quantize(Decimal('0.01'))
+        elif total_inventory > 0:
+            cov_pct = Decimal('100.0')
+            cov_months = Decimal('1.00')
+        else:
+            cov_pct = Decimal('0.0')
+            cov_months = Decimal('0.00')
+
+        return cov_pct, cov_months
+
+    @staticmethod
     def calculate_pallet_rounding(
         *,
         requested_units: Decimal,
@@ -260,6 +286,7 @@ class PurchaseOrdersService(UsersService):
         if not product_ids:
             return {
                 'groups': [],
+                'total_products_count': 0,
                 'warehouses': selected_warehouses,
                 'grouping_mode': grouping_mode,
                 'months_count': months_count,
@@ -338,18 +365,21 @@ class PurchaseOrdersService(UsersService):
                 w_transit = transit_stock_map.get((p.id, w.id), Decimal('0.00'))
                 w_avg = w_sold / Decimal(months_count)
 
-                if w_avg > 0:
-                    w_cov_pct = ((w_stock + w_transit) / w_avg) * Decimal('100.0')
-                    w_cov_months = (w_stock + w_transit) / w_avg
-                elif (w_stock + w_transit) > 0:
-                    w_cov_pct = Decimal('100.0')
-                    w_cov_months = Decimal('1.0')
-                else:
-                    w_cov_pct = Decimal('0.00')
-                    w_cov_months = Decimal('0.00')
+                w_cov_pct, w_cov_months = self.calculate_coverage_metrics(
+                    current_stock=w_stock,
+                    in_transit=w_transit,
+                    avg_monthly=w_avg,
+                )
 
                 w_target = w_avg * cov_decimal
                 w_suggestion = max(w_target - w_stock - w_transit, Decimal('0.00')).quantize(Decimal('1'))
+
+                w_proj_cov_pct, w_proj_cov_months = self.calculate_coverage_metrics(
+                    current_stock=w_stock,
+                    in_transit=w_transit,
+                    avg_monthly=w_avg,
+                    additional_units=w_suggestion,
+                )
 
                 total_sold += w_sold
                 total_stock += w_stock
@@ -365,6 +395,8 @@ class PurchaseOrdersService(UsersService):
                     'in_transit': round(w_transit, 2),
                     'coverage_pct': round(w_cov_pct, 1),
                     'coverage_months': round(w_cov_months, 2),
+                    'projected_coverage_pct': round(w_proj_cov_pct, 1),
+                    'projected_coverage_months': round(w_proj_cov_months, 2),
                     'suggested_units': int(w_suggestion),
                 })
 
@@ -386,15 +418,11 @@ class PurchaseOrdersService(UsersService):
             if valid_rotations and rotation_level not in valid_rotations:
                 continue
 
-            if total_avg > 0:
-                global_cov_pct = ((total_stock + total_transit) / total_avg) * Decimal('100.0')
-                global_cov_months = (total_stock + total_transit) / total_avg
-            elif (total_stock + total_transit) > 0:
-                global_cov_pct = Decimal('100.0')
-                global_cov_months = Decimal('1.0')
-            else:
-                global_cov_pct = Decimal('0.00')
-                global_cov_months = Decimal('0.00')
+            global_cov_pct, global_cov_months = self.calculate_coverage_metrics(
+                current_stock=total_stock,
+                in_transit=total_transit,
+                avg_monthly=total_avg,
+            )
 
             if grouping_mode == PurchaseOrder.GroupingModeChoices.ACCUMULATED:
                 global_target = total_avg * cov_decimal
@@ -407,6 +435,13 @@ class PurchaseOrdersService(UsersService):
                 pieces_per_box=p.pieces_per_box,
                 boxes_per_pallet=p.boxes_per_pallet,
                 unit_weight=p.weight,
+            )
+
+            projected_cov_pct, projected_cov_months = self.calculate_coverage_metrics(
+                current_stock=total_stock,
+                in_transit=total_transit,
+                avg_monthly=total_avg,
+                additional_units=Decimal(rounding['ordered_units']),
             )
 
             summary_requested_units += initial_requested
@@ -435,6 +470,8 @@ class PurchaseOrdersService(UsersService):
                 'in_transit': round(total_transit, 2),
                 'initial_coverage_pct': round(global_cov_pct, 1),
                 'initial_coverage_months': round(global_cov_months, 2),
+                'projected_coverage_pct': round(projected_cov_pct, 1),
+                'projected_coverage_months': round(projected_cov_months, 2),
                 'initial_requested_units': int(initial_requested),
                 'pieces_per_box': rounding['pieces_per_box'],
                 'boxes_per_pallet': rounding['boxes_per_pallet'],
@@ -450,8 +487,10 @@ class PurchaseOrdersService(UsersService):
             })
 
         final_groups = []
+        total_products_count = 0
         for _, data in grouped_results.items():
             data['products'].sort(key=lambda x: x['sold_qty'], reverse=True)
+            total_products_count += len(data['products'])
             final_groups.append(data)
         final_groups.sort(key=lambda x: x['class_name'])
 
@@ -466,6 +505,7 @@ class PurchaseOrdersService(UsersService):
 
         return {
             'groups': final_groups,
+            'total_products_count': total_products_count,
             'warehouses': selected_warehouses,
             'grouping_mode': grouping_mode,
             'months_count': months_count,
@@ -500,6 +540,7 @@ class PurchaseOrdersService(UsersService):
         coverage_months: float | Decimal = Decimal('1.00'),
         product_class_ids: list[str] | None = None,
         rotation_level_ids: list[str] | None = None,
+        selected_product_ids: list[str] | None = None,
         requested_quantities: dict[str, Decimal] | None = None,
         warehouse_quantities: dict[str, dict[str, Decimal]] | None = None,
         product_coverages: dict[str, Decimal] | None = None,
@@ -525,6 +566,11 @@ class PurchaseOrdersService(UsersService):
         req_map = requested_quantities or {}
         wh_qty_map = warehouse_quantities or {}
         cov_map = product_coverages or {}
+        selected_set = (
+            {str(pid).strip() for pid in selected_product_ids if str(pid).strip()}
+            if selected_product_ids is not None
+            else None
+        )
 
         start_date = self._parse_month(start_date_str)
         end_date = self._get_end_of_month(self._parse_month(end_date_str))
@@ -541,6 +587,8 @@ class PurchaseOrdersService(UsersService):
         for group in preview['groups']:
             for row in group['products']:
                 pid = row['product_id']
+                if selected_set is not None and pid not in selected_set:
+                    continue
                 wh_breakdown = {}
 
                 if not is_accumulated and pid in wh_qty_map and wh_qty_map[pid]:
@@ -619,6 +667,8 @@ class PurchaseOrdersService(UsersService):
                 })
 
         if not items_payload:
+            if selected_set is not None:
+                raise ServiceError('La orden debe contener al menos un producto seleccionado con cantidad mayor a cero.')
             raise ServiceError('La orden debe contener al menos un producto con cantidad mayor a cero.')
 
         logistics_params = preview['logistics_params']
@@ -1252,11 +1302,11 @@ class PurchaseOrderExports:
         from openpyxl.utils import get_column_letter
 
         is_separated = order.grouping_mode == PurchaseOrder.GroupingModeChoices.SEPARATED
-        total_cols = 12
+        total_cols = 13
         mode_note = (
-            "Nota: Modo Separado — 'Sugerido Sistema' refleja la suma de necesidades positivas individuales por CEDIS; 'Seleccionado (Req.)' y 'Ordenado Final' se vinculan en vivo desde la pestaña 'Orden - Purchase Order'."
+            "Nota: Modo Separado — 'Sugerido Sistema' refleja la suma de necesidades positivas individuales por CEDIS; 'Seleccionado (Req.)', 'Ordenado Final' y 'Cobertura Proyectada (%)' se vinculan en vivo desde la pestaña 'Orden - Purchase Order'."
             if is_separated
-            else "Nota: Modo Acumulado — 'Sugerido Sistema' resulta del balance global ((Prom. Mensual × Meta) − Stock Físico − En Tránsito); 'Seleccionado (Req.)' y 'Ordenado Final' se vinculan en vivo desde 'Orden - Purchase Order'."
+            else "Nota: Modo Acumulado — 'Sugerido Sistema' resulta del balance global ((Prom. Mensual × Meta) − Stock Físico − En Tránsito); 'Seleccionado (Req.)', 'Ordenado Final' y 'Cobertura Proyectada (%)' se vinculan en vivo desde 'Orden - Purchase Order'."
         )
         cls._write_metadata_header(
             ws,
@@ -1274,7 +1324,7 @@ class PurchaseOrderExports:
         sections = [
             (1, 3, "Atributos del Producto / Product Attributes", "attr"),
             (4, 7, "Inventario y Ventas Históricas / Inventory & Sales History", "cedis"),
-            (8, 12, "Proyección vs Selección / Forecast vs Selection", "order"),
+            (8, 13, "Proyección vs Selección / Forecast vs Selection", "order"),
         ]
         headers_es = [
             "Clave",
@@ -1289,6 +1339,7 @@ class PurchaseOrderExports:
             "Seleccionado (Req.)",
             "Diferencia (Sel. - Sug.)",
             "Ordenado Final (Uds.)",
+            "Cobertura Proyectada (%)",
         ]
         headers_en = [
             "Item ID",
@@ -1303,11 +1354,13 @@ class PurchaseOrderExports:
             "User Requested",
             "Variance (Req. - Sug.)",
             "Final Ordered (Units)",
+            "Projected Coverage (%)",
         ]
 
         s1_req_letter = get_column_letter(s1_req_col)
         s1_ord_letter = get_column_letter(s1_ord_col)
         sum_cols = (4, 5, 6, 7, 9, 10, 11, 12)
+        col_proj_cov = 13
         class_subtotal_rows = []
 
         for cls_name, cls_items in grouped_items.items():
@@ -1336,9 +1389,15 @@ class PurchaseOrderExports:
                     f"='{cls.ORDER_SHEET_TITLE}'!{s1_req_letter}{s1_row}",
                     0,
                     f"='{cls.ORDER_SHEET_TITLE}'!{s1_ord_letter}{s1_row}",
+                    0,
                 ])
                 d_row = ws.max_row
                 ws.cell(row=d_row, column=11, value=f"=J{d_row}-I{d_row}")
+                ws.cell(
+                    row=d_row,
+                    column=col_proj_cov,
+                    value=f"=IF(G{d_row}>0,(D{d_row}+E{d_row}+L{d_row})/G{d_row},IF((D{d_row}+E{d_row}+L{d_row})>0,1,0))",
+                )
 
                 for c_idx in range(1, total_cols + 1):
                     c = ws.cell(row=d_row, column=c_idx)
@@ -1351,7 +1410,7 @@ class PurchaseOrderExports:
                         c.font = styles['fonts']['regular']
                     else:
                         c.fill = styles['fills']['order_data']
-                        c.font = styles['fonts']['bold'] if c_idx in (10, 12) else styles['fonts']['regular']
+                        c.font = styles['fonts']['bold'] if c_idx in (10, 12, col_proj_cov) else styles['fonts']['regular']
 
                     if c_idx in (1, 2, 3):
                         c.alignment = Alignment(horizontal="left", vertical="center")
@@ -1363,6 +1422,9 @@ class PurchaseOrderExports:
                         c.alignment = Alignment(horizontal="right", vertical="center")
                     elif c_idx == 11:
                         c.number_format = '+#,##0;-#,##0;0'
+                        c.alignment = Alignment(horizontal="right", vertical="center")
+                    elif c_idx == col_proj_cov:
+                        c.number_format = '0.0%'
                         c.alignment = Alignment(horizontal="right", vertical="center")
                     else:
                         c.number_format = '#,##0'
@@ -1376,6 +1438,11 @@ class PurchaseOrderExports:
             for sum_col in sum_cols:
                 col_l = get_column_letter(sum_col)
                 ws.cell(row=sub_row, column=sum_col, value=f"=SUM({col_l}{first_cls_row}:{col_l}{last_cls_row})")
+            ws.cell(
+                row=sub_row,
+                column=col_proj_cov,
+                value=f"=IF(G{sub_row}>0,(D{sub_row}+E{sub_row}+L{sub_row})/G{sub_row},IF((D{sub_row}+E{sub_row}+L{sub_row})>0,1,0))",
+            )
 
             for c_idx in range(1, total_cols + 1):
                 c = ws.cell(row=sub_row, column=c_idx)
@@ -1387,6 +1454,9 @@ class PurchaseOrderExports:
                     c.alignment = Alignment(horizontal="right", vertical="center")
                 elif c_idx == 11:
                     c.number_format = '+#,##0;-#,##0;0'
+                    c.alignment = Alignment(horizontal="right", vertical="center")
+                elif c_idx == col_proj_cov:
+                    c.number_format = '0.0%'
                     c.alignment = Alignment(horizontal="right", vertical="center")
                 elif c_idx in sum_cols:
                     c.number_format = '#,##0'
@@ -1406,6 +1476,11 @@ class PurchaseOrderExports:
                 col_l = get_column_letter(sum_col)
                 refs = '+'.join([f"{col_l}{r}" for r in class_subtotal_rows])
                 ws.cell(row=g_row, column=sum_col, value=f"={refs}")
+            ws.cell(
+                row=g_row,
+                column=col_proj_cov,
+                value=f"=IF(G{g_row}>0,(D{g_row}+E{g_row}+L{g_row})/G{g_row},IF((D{g_row}+E{g_row}+L{g_row})>0,1,0))",
+            )
 
             grand_end_cols = {3, 7}
             for c_idx in range(1, total_cols + 1):
@@ -1418,6 +1493,9 @@ class PurchaseOrderExports:
                     c.alignment = Alignment(horizontal="right", vertical="center")
                 elif c_idx == 11:
                     c.number_format = '+#,##0;-#,##0;0'
+                    c.alignment = Alignment(horizontal="right", vertical="center")
+                elif c_idx == col_proj_cov:
+                    c.number_format = '0.0%'
                     c.alignment = Alignment(horizontal="right", vertical="center")
                 elif c_idx in sum_cols:
                     c.number_format = '#,##0'
