@@ -224,5 +224,43 @@ class PurchaseOrderItem(models.Model):
             )
         ]
 
+    @property
+    def initial_coverage_pct(self) -> Decimal:
+        available = (self.current_stock or Decimal('0.00')) + (self.in_transit_stock or Decimal('0.00'))
+        avg = self.avg_monthly or Decimal('0.00')
+        if avg > 0:
+            return ((available / avg) * Decimal('100.0')).quantize(Decimal('0.1'))
+        if available > 0:
+            return Decimal('100.0')
+        return Decimal('0.0')
+
+    @property
+    def projected_coverage_months(self) -> Decimal:
+        total_inventory = (
+            (self.current_stock or Decimal('0.00'))
+            + (self.in_transit_stock or Decimal('0.00'))
+            + Decimal(self.ordered_units or 0)
+        )
+        avg = self.avg_monthly or Decimal('0.00')
+        if avg > 0:
+            return (total_inventory / avg).quantize(Decimal('0.01'))
+        if total_inventory > 0:
+            return Decimal('1.00')
+        return Decimal('0.00')
+
+    @property
+    def projected_coverage_pct(self) -> Decimal:
+        total_inventory = (
+            (self.current_stock or Decimal('0.00'))
+            + (self.in_transit_stock or Decimal('0.00'))
+            + Decimal(self.ordered_units or 0)
+        )
+        avg = self.avg_monthly or Decimal('0.00')
+        if avg > 0:
+            return ((total_inventory / avg) * Decimal('100.0')).quantize(Decimal('0.1'))
+        if total_inventory > 0:
+            return Decimal('100.0')
+        return Decimal('0.0')
+
     def __str__(self):
         return f'{self.purchase_order.folio.upper()} -> {self.product.id.upper()}: {self.ordered_units} uds ({self.pallets_ordered} tarimas)'

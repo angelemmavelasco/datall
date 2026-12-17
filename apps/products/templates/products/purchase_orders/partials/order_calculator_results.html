@@ -31,6 +31,132 @@
             </button>
         </div>
 
+        <div id="order-selection-warning"
+             role="alert"
+             class="hidden bg-red-500/10 border border-red-500/30 rounded p-2 text-red-500 text-xs font-medium text-center"></div>
+
+        <details class="border border-border rounded bg-container group">
+            <summary class="px-3 py-2 cursor-pointer select-none flex items-center justify-between text-xs font-medium text-title hover:text-hover transition-colors list-none">
+                <span class="flex items-center gap-2">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-book-open text-blue-500"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>
+                    <span>Cómo leer los indicadores y cálculos de la orden</span>
+                </span>
+                <span class="text-[11px] text-secondary group-open:hidden">Mostrar guía ▾</span>
+                <span class="text-[11px] text-secondary hidden group-open:inline">Ocultar guía ▴</span>
+            </summary>
+
+            <div class="border-t border-border p-3 flex flex-col gap-3">
+                <div class="overflow-x-auto border border-border rounded">
+                    <table class="w-full text-xs border-collapse">
+                        <thead class="bg-page border-b border-border text-title">
+                            <tr>
+                                <th class="p-2 text-left font-semibold w-52 border-r border-border">Indicador / Columna</th>
+                                <th class="p-2 text-left font-semibold border-r border-border">Qué significa</th>
+                                <th class="p-2 text-left font-semibold">Cómo se calcula / Regla</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-border text-body">
+                            <tr class="bg-page/60">
+                                <td colspan="3" class="px-2 py-1 text-[11px] font-semibold text-title  tracking-wide">
+                                    Tarjetas de resumen estimado
+                                </td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-violet-500 border-r border-border">Tarimas estimadas y cajas</td>
+                                <td class="p-2 border-r border-border">Total de tarimas cerradas a solicitar basado en la cantidad y empaque de los productos ordenados, junto con su equivalente en bultos o cajas.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Suma de tarimas por producto; Cajas = suma de (Tarimas × Bultos por tarima).</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-emerald-500 border-r border-border">Unidades ordenadas vs req.</td>
+                                <td class="p-2 border-r border-border">Suma total de unidades finales ajustadas a tarimas cerradas frente a las requeridas originalmente (req.). Por ejemplo: si una tarima tiene 100 uds y se requieren 103, el sistema sugiere 2 tarimas (200 uds); puedes ajustar las unidades requeridas para evitar sobre-stock.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Ordenadas = suma de (Tarimas × Uds. por tarima).</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-amber-500 border-r border-border">Peso neto producto</td>
+                                <td class="p-2 border-r border-border">Peso total de la mercancía en libras, sin contemplar el peso de la madera de las tarimas.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">suma de (Uds. ordenadas × Peso unitario en lbs).</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-cyan-500 border-r border-border">Peso bruto c/tarimas y camiones</td>
+                                <td class="p-2 border-r border-border">Peso total del embarque sumando la madera de las tarimas y los camiones estimados para transportarlo.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Peso neto + (Tarimas × {{ preview.logistics_params.pallet_wood_weight_lbs|floatformat:0|intcomma }} lbs). Camiones = Peso bruto ÷ {{ preview.logistics_params.truck_capacity_lbs|floatformat:0|intcomma }} lbs (ref. máx. {{ preview.logistics_params.max_pallets_per_truck }} tarimas/camión).</td>
+                            </tr>
+
+                            <tr class="bg-page/60">
+                                <td colspan="3" class="px-2 py-1 text-[11px] font-semibold text-title  tracking-wide">
+                                    Demanda, inventario y cobertura
+                                </td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-title border-r border-border">Ventas ({{ preview.months_count }}m) y Prom. mensual</td>
+                                <td class="p-2 border-r border-border">Unidades vendidas acumuladas en los CEDIS seleccionados durante el periodo evaluado y su promedio de desplazamiento mensual.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Prom. mensual = Ventas del periodo ÷ {{ preview.months_count }} meses.</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-title border-r border-border">Stock físico y <span class="text-blue-500">En tránsito</span></td>
+                                <td class="p-2 border-r border-border">Existencia física disponible en los CEDIS seleccionados más el inventario en camino en sus almacenes de transferencia (<span class="font-mono">t_</span>).</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Inventario disponible total = Stock físico + En tránsito.</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-title border-r border-border">Cobertura actual (%)</td>
+                                <td class="p-2 border-r border-border">Porcentaje de un mes de consumo promedio que alcanza a cubrir el inventario disponible actual.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">((Stock físico + En tránsito) ÷ Prom. mensual) × 100. Si Prom. = 0 y hay stock/tránsito, muestra 100.0%.</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-title border-r border-border">Meta (meses)</td>
+                                <td class="p-2 border-r border-border">Meses de cobertura objetivo para este SKU. Al editarla se recalculan automáticamente las unidades sugeridas.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Sugerido = MAX(0, REDONDEO((Prom. mensual × Meta) − Stock físico − En tránsito)).</td>
+                            </tr>
+
+                            <tr class="bg-page/60">
+                                <td colspan="3" class="px-2 py-1 text-[11px] font-semibold text-title  tracking-wide">
+                                    Pedido por CEDIS y consolidado a tarima cerrada
+                                </td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-title border-r border-border">Búsqueda y selección múltiple</td>
+                                <td class="p-2 border-r border-border">Permite filtrar productos por SKU, nombre o clase y marcar únicamente los artículos deseados sin tener que incluir toda la clase.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Solo los productos marcados suman en las tarjetas de resumen, se guardan en la orden y se exportan a Excel.</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-title border-r border-border">Columnas por CEDIS (S / T / P / Cob)</td>
+                                <td class="p-2 border-r border-border">En modo <strong>Separado</strong>, muestra y permite editar las unidades sugeridas por almacén antes de consolidar tarimas, indicando la cobertura proyectada de ese CEDIS.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">S: Stock físico · T: En tránsito · P: Promedio mensual · Cob: ((S + T + Pedido CEDIS) ÷ P) × 100.</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-title border-r border-border">Uds. requeridas</td>
+                                <td class="p-2 border-r border-border">Total de piezas requeridas antes del redondeo a tarima cerrada. Editable directamente en modo <strong>Acumulado</strong>.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Modo Separado: suma de pedidos por CEDIS. Modo Acumulado: balance global.</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-title border-r border-border">Empaque (Uds. / tarima)</td>
+                                <td class="p-2 border-r border-border">Piezas totales que integran una tarima cerrada según la ficha logística del producto.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Uds./tarima = Piezas por caja/bulto × Bultos/cajas por tarima.</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-violet-500 border-r border-border">Tarimas, <span class="text-blue-500">Bultos</span> y <span class="text-emerald-500">Uds. ordenadas</span></td>
+                                <td class="p-2 border-r border-border">Conversión automática de las unidades requeridas a tarimas cerradas hacia arriba, su equivalente en cajas y piezas finales.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Tarimas = TECHO(Uds. req. ÷ Uds./tarima) · Cajas = Tarimas × Bultos/tarima · Uds. ord. = Tarimas × Uds./tarima.</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-cyan-500 border-r border-border">Cobertura proyectada (%)</td>
+                                <td class="p-2 border-r border-border">Meses de consumo promedio que cubriría el producto tras recibir las unidades finales ordenadas (aunque hayas editado manualmente la cantidad), expresados en porcentaje (100% = 1.0 mes).</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">((Stock físico + En tránsito + Uds. ordenadas) ÷ Prom. mensual) × 100. Si Prom. = 0 y hay inventario u orden, muestra 100.0%.</td>
+                            </tr>
+                            <tr>
+                                <td class="p-2 font-medium text-amber-500 border-r border-border">Peso total (lbs)</td>
+                                <td class="p-2 border-r border-border">Peso neto estimado de la partida en libras calculado sobre las unidades ordenadas en tarima cerrada.</td>
+                                <td class="p-2 font-mono text-[11px] text-secondary">Uds. ordenadas × Peso unitario (lbs).</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <p class="text-[11px] text-secondary">
+                    <strong>Nota:</strong> Solo se listan productos activos con ventas, stock físico o inventario en tránsito mayor a 0 en el periodo y CEDIS seleccionados. Al generar la orden de compra, los productos desmarcados o con <span class="font-mono">0</span> unidades requeridas se excluyen automáticamente.
+                </p>
+            </div>
+        </details>
+
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div class="border border-border rounded bg-container p-2" title="Total estimado de tarimas cerradas a solicitar y su equivalente en cajas o bultos.">
                 <span class="text-sm text-title">
@@ -84,12 +210,80 @@
         <div class="text-title pb-1 border-b border-border flex items-center justify-between flex-wrap gap-2">
             <span>
                 Desglose por producto
-                <span title="Ajusta la cobertura objetivo por SKU o el pedido por CEDIS; el sistema calcula automáticamente tarimas cerradas, cajas equivalentes y peso estimado" class="cursor-pointer select-none">ⓘ</span>
+                <span title="Busca y selecciona los productos que deseas incluir, ajusta la cobertura objetivo o las cantidades manuales; el sistema recalcula en vivo la cobertura proyectada, tarimas, cajas y peso estimado" class="cursor-pointer select-none">ⓘ</span>
             </span>
         </div>
 
+        <div id="order-products-toolbar" class="bg-container border border-border rounded p-2 flex flex-col gap-2">
+            <div class="flex flex-col md:flex-row items-stretch md:items-center gap-2">
+                <div class="flex-1 min-w-0 flex items-center gap-1.5 bg-page border border-border rounded px-2 py-1">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-search text-secondary shrink-0"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                    <input type="text"
+                           id="order-product-search"
+                           autocomplete="off"
+                           placeholder="Buscar producto por SKU, nombre o clase..."
+                           class="flex-1 min-w-0 bg-transparent text-xs text-body focus:outline-none py-0.5">
+                    <button type="button"
+                            id="order-product-search-clear"
+                            title="Limpiar búsqueda"
+                            aria-label="Limpiar búsqueda"
+                            class="hidden text-secondary hover:text-title cursor-pointer text-xs shrink-0 px-1">
+                        ✕
+                    </button>
+                </div>
+
+                <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <select id="order-class-filter"
+                            aria-label="Filtrar por clase de producto"
+                            class="bg-page border border-border rounded p-1.5 text-xs text-body focus:outline-none focus:border-strong">
+                        <option value="">Todas las clases ({{ preview.groups|length }})</option>
+                        {% for group in preview.groups %}
+                            <option value="{{ group.class_id }}">{{ group.class_name }} ({{ group.products|length }})</option>
+                        {% endfor %}
+                    </select>
+
+                    <label class="inline-flex items-center gap-1.5 bg-page border border-border rounded px-2 py-1.5 text-xs text-title cursor-pointer hover:bg-hover transition-colors select-none shrink-0"
+                           title="Mostrar únicamente los productos marcados para incluir en la orden">
+                        <input type="checkbox" id="order-only-selected-toggle" class="rounded border-border bg-page cursor-pointer">
+                        <span>Solo seleccionados</span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="flex items-center justify-between flex-wrap gap-2 pt-1 border-t border-border text-xs">
+                <div class="flex items-center flex-wrap gap-2 font-mono text-secondary">
+                    <span>
+                        Seleccionados:
+                        <strong id="order-selected-counter" class="text-title">{{ preview.total_products_count }}</strong>
+                        /
+                        <span id="order-total-counter">{{ preview.total_products_count }}</span>
+                    </span>
+                    <span>•</span>
+                    <span>
+                        Mostrando:
+                        <strong id="order-visible-counter" class="text-title">{{ preview.total_products_count }}</strong>
+                    </span>
+                </div>
+
+                <div class="flex items-center flex-wrap gap-3">
+                    <button type="button"
+                            id="btn-select-visible"
+                            class="hover:text-hover transition-colors flex items-center gap-1 cursor-pointer text-body">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square-check-big"><path d="M21 10.656V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.344"/><path d="m9 11 3 3L22 4"/></svg>
+                        <span id="btn-select-visible-label">Seleccionar todo</span>
+                    </button>
+                    <button type="button"
+                            id="btn-deselect-visible"
+                            class="hover:text-hover transition-colors flex items-center gap-1 cursor-pointer text-body">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square"><rect width="18" height="18" x="3" y="3" rx="2"/></svg>
+                        <span id="btn-deselect-visible-label">Desmarcar todo</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
         <div class="w-full overflow-auto border border-border rounded bg-container max-h-[75vh] relative @container">
-            <table class="w-max min-w-full border-separate border-spacing-0">
+            <table id="order-calculator-table" class="w-max min-w-full border-separate border-spacing-0">
                 <thead class="sticky top-0 z-30 bg-page">
                     <tr class="border-b border-border">
                         <th colspan="1" class="p-1 text-center border-r border-border sticky top-0 md:left-0 z-35 bg-page h-8 whitespace-nowrap">Producto</th>
@@ -97,12 +291,19 @@
                         {% if preview.grouping_mode == 'separado' and preview.warehouses %}
                             <th colspan="{{ preview.warehouses|length }}" class="p-1 text-center border-r border-border sticky top-0 z-30 bg-page h-8 whitespace-nowrap">Pedido por CEDIS</th>
                         {% endif %}
-                        <th colspan="6" class="p-1 text-center sticky top-0 z-30 bg-page h-8 whitespace-nowrap">Consolidado de la orden</th>
+                        <th colspan="7" class="p-1 text-center sticky top-0 z-30 bg-page h-8 whitespace-nowrap">Consolidado de la orden</th>
                     </tr>
 
                     <tr class="border-b border-border text-xs">
-                        <th class="min-w-[240px] max-w-[240px] w-[240px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 md:left-0 z-35 bg-page" title="Código SKU, descripción del producto y especificación indicativa de empaque por caja y tarima.">
-                            Producto <span class="cursor-pointer select-none">ⓘ</span>
+                        <th class="min-w-[260px] max-w-[260px] w-[260px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 md:left-0 z-35 bg-page" title="Marca o desmarca productos para incluirlos en la orden. Muestra código SKU, descripción y empaque indicativo.">
+                            <label class="inline-flex items-center justify-center gap-1.5 cursor-pointer select-none">
+                                <input type="checkbox"
+                                       id="order-select-all-checkbox"
+                                       checked
+                                       title="Seleccionar o desmarcar todos los productos visibles"
+                                       class="rounded border-border bg-page cursor-pointer">
+                                <span>Producto <span class="cursor-pointer select-none">ⓘ</span></span>
+                            </label>
                         </th>
 
                         <th class="w-[110px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 z-30 bg-page" title="Unidades vendidas acumuladas durante los {{ preview.months_count }} meses evaluados.">
@@ -141,20 +342,24 @@
                             Uds. requeridas <span class="cursor-pointer select-none">ⓘ</span>
                         </th>
 
-                        <th class="w-[115px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 z-30 bg-page" title="Referencia indicativa de piezas que integran una tarima cerrada para este producto.">
-                            Uds. / tarima <span class="cursor-pointer select-none">ⓘ</span>
+                        <th class="w-[115px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 z-30 bg-page" title="Referencia indicativa de bultos o cajas que integran una tarima cerrada para este producto.">
+                            Bultos x tarima <span class="cursor-pointer select-none">ⓘ</span>
                         </th>
 
                         <th class="w-[100px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 z-30 bg-page" title="Tarimas cerradas resultantes del requerimiento.">
                             Tarimas <span class="cursor-pointer select-none">ⓘ</span>
                         </th>
 
-                        <th class="w-[115px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 z-30 bg-page" title="Cajas o bultos equivalentes a las tarimas estimadas.">
-                            Cajas / Bultos <span class="cursor-pointer select-none">ⓘ</span>
+                        <th class="w-[125px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 z-30 bg-page" title="Referencia indicativa de unidades que integran un bulto o caja cerrada para este producto.">
+                            Unidades x bulto <span class="cursor-pointer select-none">ⓘ</span>
                         </th>
 
                         <th class="w-[125px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 z-30 bg-page" title="Unidades finales consideradas en la orden en tarimas cerradas.">
                             Uds. ordenadas <span class="cursor-pointer select-none">ⓘ</span>
+                        </th>
+
+                        <th class="w-[130px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 z-30 bg-page" title="Cobertura proyectada en porcentaje con base en las unidades finales ordenadas: ((Stock físico + En tránsito + Uds. ordenadas) ÷ Prom. mensual) × 100. 100% = 1.0 mes.">
+                            Cobertura proyectada <span class="cursor-pointer select-none">ⓘ</span>
                         </th>
 
                         <th class="w-[125px] p-1 text-center text-title border-t border-b border-border sticky top-8 z-30 bg-page" title="Peso neto total estimado de la partida en libras.">
@@ -164,15 +369,24 @@
                 </thead>
                 <tbody>
                     {% for group in preview.groups %}
-                        <tr class="bg-page">
+                        <tr class="bg-page order-class-group-row" data-class-id="{{ group.class_id }}">
                             <td colspan="100%" class="p-2 border-t border-b border-border text-title font-semibold text-xs bg-page">
-                                <span class="sticky left-2">{{ group.class_name }} ({{ group.products|length }} productos)</span>
+                                <label class="sticky left-2 inline-flex items-center gap-2 cursor-pointer select-none">
+                                    <input type="checkbox"
+                                           class="class-group-checkbox rounded border-border bg-page cursor-pointer"
+                                           data-class-id="{{ group.class_id }}"
+                                           checked>
+                                    <span>{{ group.class_name }}</span>
+                                    <span class="class-group-count text-secondary font-normal font-mono">({{ group.products|length }}/{{ group.products|length }} seleccionados)</span>
+                                </label>
                             </td>
                         </tr>
 
                         {% for row in group.products %}
                             <tr class="order-product-row"
                                 data-product-id="{{ row.product_id }}"
+                                data-class-id="{{ group.class_id }}"
+                                data-search-text="{{ row.product_id }} {{ row.product_name }} {{ group.class_name }}"
                                 data-grouping-mode="{{ preview.grouping_mode }}"
                                 data-avg-monthly="{{ row.avg_monthly|stringformat:'f' }}"
                                 data-current-stock="{{ row.current_stock|stringformat:'f' }}"
@@ -182,13 +396,23 @@
                                 data-units-per-pallet="{{ row.units_per_pallet }}"
                                 data-unit-weight="{{ row.unit_weight|stringformat:'f' }}">
 
-                                <th class="min-w-[240px] max-w-[240px] w-[240px] p-2 sticky md:left-0 z-20 bg-container text-left border-r border-border">
-                                    <a href="{% url 'products:product_detail_view' row.product_id %}" target="_blank" class="block truncate w-[220px] max-w-[220px] underline text-title hover:text-hover transition-colors" title="{{ row.product_id|upper }} - {{ row.product_name }}">
-                                        {{ row.product_id|upper }} - {{ row.product_name }}
-                                    </a>
-                                    <p class="font-medium text-hover truncate text-[11px] font-mono" title="Empaque indicativo: {{ row.pieces_per_box }} pza/caja × {{ row.boxes_per_pallet }} = {{ row.units_per_pallet }} uds/tarima • {{ row.unit_weight|floatformat:2 }} lbs/ud">
-                                        {{ row.pieces_per_box }} pza/caja × {{ row.boxes_per_pallet }} = {{ row.units_per_pallet }} uds/tarima • {{ row.unit_weight|floatformat:2 }} lbs/ud
-                                    </p>
+                                <th class="min-w-[300px] max-w-[300px] w-[300px] p-2 sticky md:left-0 z-20 bg-container text-left border-r border-border">
+                                    <div class="flex items-start gap-2">
+                                        <input type="checkbox"
+                                               class="order-product-select mt-1 rounded border-border bg-page cursor-pointer shrink-0"
+                                               value="{{ row.product_id }}"
+                                               data-class-id="{{ group.class_id }}"
+                                               checked
+                                               aria-label="Incluir {{ row.product_id|upper }} - {{ row.product_name }}">
+                                        <div class="min-w-0 flex-1">
+                                            <a href="{% url 'products:product_detail_view' row.product_id %}" target="_blank" class="block truncate underline text-title hover:text-hover transition-colors" title="{{ row.product_id|upper }} - {{ row.product_name }}">
+                                                {{ row.product_id|upper }} - {{ row.product_name }}
+                                            </a>
+                                            <p class="font-medium text-hover truncate text-[11px] font-mono" title="Empaque indicativo: {{ row.pieces_per_box }} pza/caja × {{ row.boxes_per_pallet }} = {{ row.units_per_pallet }} uds/tarima • {{ row.unit_weight|floatformat:2 }} lbs/ud">
+                                                {{ row.pieces_per_box }} uds/bulto × {{ row.boxes_per_pallet }} = {{ row.units_per_pallet }} uds/tarima • {{ row.unit_weight|floatformat:2 }} lbs/ud
+                                            </p>
+                                        </div>
+                                    </div>
                                 </th>
 
                                 <td class="p-2 truncate text-right font-mono text-secondary">
@@ -217,7 +441,6 @@
                                            min="0"
                                            name="coverage_{{ row.product_id }}"
                                            value="{{ preview.coverage_months|stringformat:'f' }}"
-                                           oninput="recalculateRowFromCoverage(this)"
                                            class="w-16 bg-page border border-border rounded text-center p-1 text-xs font-mono focus:border-strong focus:outline-none row-coverage-input order-dynamic-input">
                                 </td>
 
@@ -233,10 +456,12 @@
                                                        data-wh-avg="{{ wh.avg_monthly|stringformat:'f' }}"
                                                        data-wh-stock="{{ wh.current_stock|stringformat:'f' }}"
                                                        data-wh-transit="{{ wh.in_transit|stringformat:'f' }}"
-                                                       oninput="recalculateRowFromWarehouses(this)"
                                                        class="w-20 bg-page border border-border rounded text-right p-1 text-xs font-mono focus:border-strong focus:outline-none wh-qty-input order-dynamic-input">
                                                 <span class="text-[9px] text-secondary font-mono" title="Stock físico | En tránsito | Promedio mensual">
                                                     S:{{ wh.current_stock|floatformat:0 }} T:{{ wh.in_transit|floatformat:0 }} P:{{ wh.avg_monthly|floatformat:1 }}
+                                                </span>
+                                                <span class="text-[9px] text-cyan-500 font-mono wh-proj-cov-label" title="Cobertura proyectada para este CEDIS: {{ wh.projected_coverage_pct|floatformat:1 }}% ({{ wh.projected_coverage_months|floatformat:2 }} meses)">
+                                                    Cob: {{ wh.projected_coverage_pct|floatformat:1 }}%
                                                 </span>
                                             </div>
                                         </td>
@@ -250,12 +475,11 @@
                                            name="req_qty_{{ row.product_id }}"
                                            value="{{ row.initial_requested_units }}"
                                            {% if preview.grouping_mode == 'separado' %}readonly{% endif %}
-                                           oninput="recalculateRowPalletMultiple(this.closest('tr'))"
                                            class="w-20 bg-page border border-border rounded text-right p-1 text-xs font-mono focus:border-strong focus:outline-none req-qty-input order-dynamic-input {% if preview.grouping_mode == 'separado' %}text-secondary cursor-not-allowed{% else %}text-title font-bold{% endif %}">
                                 </td>
 
                                 <td class="p-2 truncate text-center font-mono text-secondary" title="Capacidad indicativa por tarima cerrada">
-                                    {{ row.units_per_pallet|intcomma }} uds
+                                    {{ row.units_per_pallet|intcomma }}
                                 </td>
 
                                 <td class="p-2 truncate text-right font-mono font-bold text-violet-500 row-pallets-cell">
@@ -270,18 +494,78 @@
                                     {{ row.ordered_units|intcomma }}
                                 </td>
 
+                                <td class="p-2 truncate text-right font-mono row-projected-coverage-cell"
+                                    title="Cobertura proyectada con {{ row.ordered_units|intcomma }} uds ordenadas: {{ row.projected_coverage_pct|floatformat:1 }}% ({{ row.projected_coverage_months|floatformat:2 }} meses)">
+                                    <span class="font-bold text-cyan-500 row-projected-coverage-pct">{{ row.projected_coverage_pct|floatformat:1 }}%</span>
+                                    <span class="block text-[10px] text-secondary row-projected-coverage-months">{{ row.projected_coverage_months|floatformat:2 }} m</span>
+                                </td>
+
                                 <td class="p-2 truncate text-right font-mono text-amber-500 row-weight-cell">
                                     {{ row.total_weight|floatformat:2|intcomma }}
                                 </td>
                             </tr>
                         {% endfor %}
                     {% endfor %}
+                    <tr id="order-search-empty-row" class="hidden">
+                        <td colspan="100%" class="p-6 text-center text-xs text-secondary">
+                            No se encontraron productos que coincidan con la búsqueda o filtro seleccionado.
+                        </td>
+                    </tr>
                 </tbody>
             </table>
         </div>
     </div>
 
     <script>
+        function normalizeOrderSearchText(value) {
+            return String(value || '')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase();
+        }
+
+        function calculateOrderCoverageMetrics(stock, transit, additionalUnits, avgMonthly) {
+            const totalInventory = Math.max(stock, 0) + Math.max(transit, 0) + Math.max(additionalUnits, 0);
+            if (avgMonthly > 0) {
+                const months = totalInventory / avgMonthly;
+                return { pct: months * 100, months: months };
+            }
+            if (totalInventory > 0) {
+                return { pct: 100, months: 1 };
+            }
+            return { pct: 0, months: 0 };
+        }
+
+        function updateWarehouseProjectedCoverage(whInput) {
+            if (!whInput) return;
+            const whCell = whInput.closest('td');
+            const label = whCell ? whCell.querySelector('.wh-proj-cov-label') : null;
+            if (!label) return;
+
+            const whQty = Math.max(parseFloat(whInput.value) || 0, 0);
+            const whAvg = Math.max(parseFloat(whInput.dataset.whAvg) || 0, 0);
+            const whStock = Math.max(parseFloat(whInput.dataset.whStock) || 0, 0);
+            const whTransit = Math.max(parseFloat(whInput.dataset.whTransit) || 0, 0);
+            const metrics = calculateOrderCoverageMetrics(whStock, whTransit, whQty, whAvg);
+
+            label.textContent = `Cob: ${metrics.pct.toFixed(1)}%`;
+            label.title = `Cobertura proyectada para este CEDIS: ${metrics.pct.toFixed(1)}% (${metrics.months.toFixed(2)} meses)`;
+        }
+
+        function isOrderRowSelected(tr) {
+            const cb = tr ? tr.querySelector('.order-product-select') : null;
+            return !cb || cb.checked;
+        }
+
+        function syncRowSelectionVisuals(tr) {
+            if (!tr) return;
+            const selected = isOrderRowSelected(tr);
+            tr.classList.toggle('opacity-50', !selected);
+            tr.querySelectorAll('.order-dynamic-input').forEach(inp => {
+                inp.disabled = !selected;
+            });
+        }
+
         function recalculateRowFromCoverage(covInput) {
             const tr = covInput.closest('tr');
             if (!tr) return;
@@ -297,6 +581,7 @@
                     const suggested = Math.max(Math.round((whAvg * coverage) - whStock - whTransit), 0);
                     whInp.value = suggested;
                     sumReq += suggested;
+                    updateWarehouseProjectedCoverage(whInp);
                 });
                 const reqInp = tr.querySelector('.req-qty-input');
                 if (reqInp) reqInp.value = sumReq;
@@ -320,10 +605,18 @@
             tr.querySelectorAll('.wh-qty-input').forEach(inp => {
                 const val = Math.max(parseInt(inp.value, 10) || 0, 0);
                 sumReq += val;
+                updateWarehouseProjectedCoverage(inp);
             });
             const reqInp = tr.querySelector('.req-qty-input');
             if (reqInp) reqInp.value = sumReq;
 
+            recalculateRowPalletMultiple(tr);
+            updateOrderSummaryTotals();
+        }
+
+        function recalculateRowFromRequested(reqInput) {
+            const tr = reqInput.closest('tr');
+            if (!tr) return;
             recalculateRowPalletMultiple(tr);
             updateOrderSummaryTotals();
         }
@@ -335,27 +628,48 @@
             const boxesPerPallet = Math.max(parseInt(tr.dataset.boxesPerPallet, 10) || 1, 1);
             const unitsPerPallet = Math.max(parseInt(tr.dataset.unitsPerPallet, 10) || 1, 1);
             const unitWeight = Math.max(parseFloat(tr.dataset.unitWeight) || 0, 0);
+            const avgMonthly = Math.max(parseFloat(tr.dataset.avgMonthly) || 0, 0);
+            const currentStock = Math.max(parseFloat(tr.dataset.currentStock) || 0, 0);
+            const inTransit = Math.max(parseFloat(tr.dataset.inTransit) || 0, 0);
 
             const pallets = reqUnits > 0 ? Math.ceil(reqUnits / unitsPerPallet) : 0;
             const boxes = pallets * boxesPerPallet;
             const orderedUnits = pallets * unitsPerPallet;
             const totalWeight = orderedUnits * unitWeight;
+            const projOrd = calculateOrderCoverageMetrics(currentStock, inTransit, orderedUnits, avgMonthly);
+            const projReq = calculateOrderCoverageMetrics(currentStock, inTransit, reqUnits, avgMonthly);
 
             tr.dataset.currentReqUnits = reqUnits;
             tr.dataset.currentPallets = pallets;
             tr.dataset.currentBoxes = boxes;
             tr.dataset.currentOrderedUnits = orderedUnits;
             tr.dataset.currentWeight = totalWeight;
+            tr.dataset.currentProjectedCoveragePct = projOrd.pct.toFixed(1);
+            tr.dataset.currentProjectedCoverageMonths = projOrd.months.toFixed(2);
 
             const palCell = tr.querySelector('.row-pallets-cell');
             const boxCell = tr.querySelector('.row-boxes-cell');
             const ordCell = tr.querySelector('.row-ordered-units-cell');
+            const covCell = tr.querySelector('.row-projected-coverage-cell');
+            const covPctEl = tr.querySelector('.row-projected-coverage-pct');
+            const covMonthsEl = tr.querySelector('.row-projected-coverage-months');
             const wgtCell = tr.querySelector('.row-weight-cell');
 
             if (palCell) palCell.textContent = pallets.toLocaleString('es-MX');
             if (boxCell) boxCell.textContent = boxes.toLocaleString('es-MX');
             if (ordCell) ordCell.textContent = orderedUnits.toLocaleString('es-MX');
+            if (covPctEl) covPctEl.textContent = `${projOrd.pct.toFixed(1)}%`;
+            if (covMonthsEl) covMonthsEl.textContent = `${projOrd.months.toFixed(2)} m`;
+            if (covCell) {
+                covCell.title = orderedUnits !== reqUnits
+                    ? `Con uds. ordenadas (${orderedUnits.toLocaleString('es-MX')}): ${projOrd.pct.toFixed(1)}% (${projOrd.months.toFixed(2)} meses) | Con uds. requeridas (${reqUnits.toLocaleString('es-MX')}): ${projReq.pct.toFixed(1)}% (${projReq.months.toFixed(2)} meses)`
+                    : `Cobertura proyectada con ${orderedUnits.toLocaleString('es-MX')} uds ordenadas: ${projOrd.pct.toFixed(1)}% (${projOrd.months.toFixed(2)} meses)`;
+            }
             if (wgtCell) wgtCell.textContent = totalWeight.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+            if (tr.dataset.groupingMode === 'separado') {
+                tr.querySelectorAll('.wh-qty-input').forEach(updateWarehouseProjectedCoverage);
+            }
         }
 
         function updateOrderSummaryTotals() {
@@ -375,6 +689,8 @@
                 if (tr.dataset.currentPallets === undefined) {
                     recalculateRowPalletMultiple(tr);
                 }
+                if (!isOrderRowSelected(tr)) return;
+
                 totalReq += parseFloat(tr.dataset.currentReqUnits) || 0;
                 totalPallets += parseInt(tr.dataset.currentPallets, 10) || 0;
                 totalBoxes += parseInt(tr.dataset.currentBoxes, 10) || 0;
@@ -392,6 +708,7 @@
             const elWgt = document.getElementById('summary-prod-weight');
             const elTotWgt = document.getElementById('summary-total-weight');
             const elTrucks = document.getElementById('summary-trucks');
+            const warningEl = document.getElementById('order-selection-warning');
 
             if (elReq) elReq.textContent = Math.round(totalReq).toLocaleString('es-MX');
             if (elPal) elPal.textContent = totalPallets.toLocaleString('es-MX');
@@ -400,11 +717,231 @@
             if (elWgt) elWgt.textContent = totalProdWeight.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
             if (elTotWgt) elTotWgt.textContent = `${totalPalletWeight.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} lbs`;
             if (elTrucks) elTrucks.textContent = `${trucks.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} camiones`;
+
+            if (warningEl && totalReq > 0) {
+                warningEl.textContent = '';
+                warningEl.classList.add('hidden');
+            }
         }
 
-        document.querySelectorAll('.order-product-row').forEach(tr => {
-            recalculateRowPalletMultiple(tr);
-        });
-        updateOrderSummaryTotals();
+        function applyOrderProductFilters() {
+            const table = document.getElementById('order-calculator-table');
+            if (!table) return;
+
+            const searchInput = document.getElementById('order-product-search');
+            const clearBtn = document.getElementById('order-product-search-clear');
+            const classFilter = document.getElementById('order-class-filter');
+            const onlySelectedToggle = document.getElementById('order-only-selected-toggle');
+            const selectAllCheckbox = document.getElementById('order-select-all-checkbox');
+            const emptyRow = document.getElementById('order-search-empty-row');
+            const selectedCounter = document.getElementById('order-selected-counter');
+            const totalCounter = document.getElementById('order-total-counter');
+            const visibleCounter = document.getElementById('order-visible-counter');
+            const btnSelectLabel = document.getElementById('btn-select-visible-label');
+            const btnDeselectLabel = document.getElementById('btn-deselect-visible-label');
+
+            const rawTerm = searchInput ? searchInput.value.trim() : '';
+            const tokens = normalizeOrderSearchText(rawTerm).split(/\s+/).filter(Boolean);
+            const selectedClassId = classFilter ? classFilter.value : '';
+            const onlySelected = Boolean(onlySelectedToggle && onlySelectedToggle.checked);
+            const isFiltered = tokens.length > 0 || Boolean(selectedClassId) || onlySelected;
+
+            if (clearBtn) {
+                clearBtn.classList.toggle('hidden', rawTerm.length === 0);
+            }
+
+            const rows = Array.from(table.querySelectorAll('.order-product-row'));
+            const classStats = {};
+            let totalRows = 0;
+            let totalSelected = 0;
+            let visibleRows = 0;
+            let visibleSelected = 0;
+
+            rows.forEach(tr => {
+                totalRows++;
+                const classId = tr.dataset.classId || '';
+                const selected = isOrderRowSelected(tr);
+                if (selected) totalSelected++;
+
+                if (!tr.dataset.normalizedSearch) {
+                    tr.dataset.normalizedSearch = normalizeOrderSearchText(tr.dataset.searchText || tr.textContent);
+                }
+                const matchesClass = !selectedClassId || classId === selectedClassId;
+                const matchesSelected = !onlySelected || selected;
+                const matchesSearch = tokens.length === 0 || tokens.every(t => tr.dataset.normalizedSearch.includes(t));
+                const isVisible = matchesClass && matchesSelected && matchesSearch;
+
+                tr.classList.toggle('hidden', !isVisible);
+
+                if (!classStats[classId]) {
+                    classStats[classId] = { total: 0, selected: 0, visible: 0, visibleSelected: 0 };
+                }
+                classStats[classId].total++;
+                if (selected) classStats[classId].selected++;
+                if (isVisible) {
+                    visibleRows++;
+                    classStats[classId].visible++;
+                    if (selected) {
+                        visibleSelected++;
+                        classStats[classId].visibleSelected++;
+                    }
+                }
+            });
+
+            table.querySelectorAll('.order-class-group-row').forEach(groupRow => {
+                const classId = groupRow.dataset.classId || '';
+                const stats = classStats[classId] || { total: 0, selected: 0, visible: 0, visibleSelected: 0 };
+                groupRow.classList.toggle('hidden', stats.visible === 0);
+
+                const groupCheckbox = groupRow.querySelector('.class-group-checkbox');
+                if (groupCheckbox) {
+                    groupCheckbox.checked = stats.visible > 0 && stats.visibleSelected === stats.visible;
+                    groupCheckbox.indeterminate = stats.visibleSelected > 0 && stats.visibleSelected < stats.visible;
+                }
+
+                const countEl = groupRow.querySelector('.class-group-count');
+                if (countEl) {
+                    countEl.textContent = `(${stats.selected}/${stats.total} seleccionados)`;
+                }
+            });
+
+            if (emptyRow) {
+                emptyRow.classList.toggle('hidden', visibleRows > 0);
+            }
+            if (selectedCounter) selectedCounter.textContent = totalSelected.toLocaleString('es-MX');
+            if (totalCounter) totalCounter.textContent = totalRows.toLocaleString('es-MX');
+            if (visibleCounter) visibleCounter.textContent = visibleRows.toLocaleString('es-MX');
+
+            if (selectAllCheckbox) {
+                selectAllCheckbox.checked = visibleRows > 0 && visibleSelected === visibleRows;
+                selectAllCheckbox.indeterminate = visibleSelected > 0 && visibleSelected < visibleRows;
+            }
+            if (btnSelectLabel) {
+                btnSelectLabel.textContent = isFiltered ? 'Seleccionar visibles' : 'Seleccionar todo';
+            }
+            if (btnDeselectLabel) {
+                btnDeselectLabel.textContent = isFiltered ? 'Desmarcar visibles' : 'Desmarcar todo';
+            }
+        }
+
+        function setOrderRowsSelection(rows, isSelected) {
+            rows.forEach(tr => {
+                const cb = tr.querySelector('.order-product-select');
+                if (cb) {
+                    cb.checked = isSelected;
+                }
+                syncRowSelectionVisuals(tr);
+            });
+            applyOrderProductFilters();
+            updateOrderSummaryTotals();
+        }
+
+        (function initOrderCalculatorListeners() {
+            const table = document.getElementById('order-calculator-table');
+            const searchInput = document.getElementById('order-product-search');
+            const clearBtn = document.getElementById('order-product-search-clear');
+            const classFilter = document.getElementById('order-class-filter');
+            const onlySelectedToggle = document.getElementById('order-only-selected-toggle');
+            const btnSelectVisible = document.getElementById('btn-select-visible');
+            const btnDeselectVisible = document.getElementById('btn-deselect-visible');
+
+            if (table) {
+                const handleTableInput = (event) => {
+                    const target = event.target;
+                    if (!target) return;
+                    if (target.classList.contains('row-coverage-input')) {
+                        recalculateRowFromCoverage(target);
+                    } else if (target.classList.contains('wh-qty-input')) {
+                        recalculateRowFromWarehouses(target);
+                    } else if (target.classList.contains('req-qty-input') && !target.readOnly) {
+                        recalculateRowFromRequested(target);
+                    }
+                };
+
+                const handleTableChange = (event) => {
+                    const target = event.target;
+                    if (!target) return;
+
+                    if (target.id === 'order-select-all-checkbox') {
+                        const visibleRows = Array.from(table.querySelectorAll('.order-product-row'))
+                            .filter(tr => !tr.classList.contains('hidden'));
+                        setOrderRowsSelection(visibleRows, target.checked);
+                        return;
+                    }
+                    if (target.classList.contains('class-group-checkbox')) {
+                        const classId = target.dataset.classId || '';
+                        const visibleClassRows = Array.from(table.querySelectorAll('.order-product-row'))
+                            .filter(tr => !tr.classList.contains('hidden') && (tr.dataset.classId || '') === classId);
+                        setOrderRowsSelection(visibleClassRows, target.checked);
+                        return;
+                    }
+                    if (target.classList.contains('order-product-select')) {
+                        const tr = target.closest('.order-product-row');
+                        syncRowSelectionVisuals(tr);
+                        applyOrderProductFilters();
+                        updateOrderSummaryTotals();
+                        return;
+                    }
+
+                    handleTableInput(event);
+                };
+
+                table.addEventListener('input', handleTableInput);
+                table.addEventListener('change', handleTableChange);
+            }
+
+            if (searchInput) {
+                let searchTimer = null;
+                searchInput.addEventListener('input', () => {
+                    clearTimeout(searchTimer);
+                    searchTimer = setTimeout(applyOrderProductFilters, 100);
+                });
+                searchInput.addEventListener('keydown', (event) => {
+                    if (event.key === 'Escape' && searchInput.value) {
+                        searchInput.value = '';
+                        applyOrderProductFilters();
+                    }
+                });
+            }
+
+            if (clearBtn && searchInput) {
+                clearBtn.addEventListener('click', () => {
+                    searchInput.value = '';
+                    applyOrderProductFilters();
+                    searchInput.focus();
+                });
+            }
+
+            if (classFilter) {
+                classFilter.addEventListener('change', applyOrderProductFilters);
+            }
+
+            if (onlySelectedToggle) {
+                onlySelectedToggle.addEventListener('change', applyOrderProductFilters);
+            }
+
+            if (btnSelectVisible && table) {
+                btnSelectVisible.addEventListener('click', () => {
+                    const visibleRows = Array.from(table.querySelectorAll('.order-product-row'))
+                        .filter(tr => !tr.classList.contains('hidden'));
+                    setOrderRowsSelection(visibleRows, true);
+                });
+            }
+
+            if (btnDeselectVisible && table) {
+                btnDeselectVisible.addEventListener('click', () => {
+                    const visibleRows = Array.from(table.querySelectorAll('.order-product-row'))
+                        .filter(tr => !tr.classList.contains('hidden'));
+                    setOrderRowsSelection(visibleRows, false);
+                });
+            }
+
+            document.querySelectorAll('.order-product-row').forEach(tr => {
+                recalculateRowPalletMultiple(tr);
+                syncRowSelectionVisuals(tr);
+            });
+            applyOrderProductFilters();
+            updateOrderSummaryTotals();
+        })();
     </script>
 {% endif %}

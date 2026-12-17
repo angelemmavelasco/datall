@@ -245,7 +245,7 @@ Orden de compra: {{ order.folio|upper }}
                     {% if order.grouping_mode == 'separado' and warehouses %}
                         <th colspan="{{ warehouses|length }}" class="p-1 text-center border-r border-border sticky top-0 z-30 bg-page h-8 whitespace-nowrap">Requerimiento por CEDIS</th>
                     {% endif %}
-                    <th colspan="6" class="p-1 text-center sticky top-0 z-30 bg-page h-8 whitespace-nowrap">Consolidado y empaque ordenado</th>
+                    <th colspan="7" class="p-1 text-center sticky top-0 z-30 bg-page h-8 whitespace-nowrap">Consolidado y empaque ordenado</th>
                 </tr>
 
                 <tr class="border-b border-border text-xs">
@@ -295,6 +295,10 @@ Orden de compra: {{ order.folio|upper }}
 
                     <th class="w-[125px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 z-30 bg-page" title="Unidades finales ordenadas en múltiplos cerrados de tarima.">
                         Uds. ordenadas <span class="cursor-pointer select-none">ⓘ</span>
+                    </th>
+
+                    <th class="w-[130px] p-1 text-center text-title border-r border-t border-b border-border sticky top-8 z-30 bg-page" title="Cobertura proyectada en porcentaje con base en las unidades ordenadas: ((Stock físico + En tránsito + Uds. ordenadas) ÷ Prom. mensual) × 100. 100% = 1.0 mes.">
+                        Cobertura proyectada <span class="cursor-pointer select-none">ⓘ</span>
                     </th>
 
                     <th class="w-[130px] p-1 text-center text-title border-t border-b border-border sticky top-8 z-30 bg-page" title="Peso neto total de la mercancía ordenada para este producto en libras.">
@@ -358,13 +362,19 @@ Orden de compra: {{ order.folio|upper }}
                             {{ item.ordered_units|intcomma }}
                         </td>
 
+                        <td class="p-2 truncate text-right font-mono"
+                            title="Cobertura proyectada con {{ item.ordered_units|intcomma }} uds ordenadas: {{ item.projected_coverage_pct|floatformat:1 }}% ({{ item.projected_coverage_months|floatformat:2 }} meses)">
+                            <span class="font-bold text-cyan-500">{{ item.projected_coverage_pct|floatformat:1 }}%</span>
+                            <span class="block text-[10px] text-secondary">{{ item.projected_coverage_months|floatformat:2 }} m</span>
+                        </td>
+
                         <td class="p-2 truncate text-right font-mono text-amber-500">
                             {{ item.total_weight|floatformat:2|intcomma }} lbs
                         </td>
                     </tr>
                 {% empty %}
                     <tr>
-                        <td colspan="{% if order.grouping_mode == 'separado' %}{{ warehouses|length|add:11 }}{% else %}11{% endif %}" class="p-2 text-muted text-center border-border">
+                        <td colspan="{% if order.grouping_mode == 'separado' %}{{ warehouses|length|add:12 }}{% else %}12{% endif %}" class="p-2 text-muted text-center border-border">
                             <div class="sticky left-1/2 -translate-x-1/2 w-max">
                                 {% include 'layouts/data_not_found.html' %}
                             </div>

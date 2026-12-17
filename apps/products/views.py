@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 from django.conf import settings
 from django.core.paginator import Paginator
@@ -499,6 +500,15 @@ def purchase_order_create_view(request):
         rotation_levels = request.POST.getlist('rotation_levels')
         custom_folio = request.POST.get('custom_folio', '')
         notes = request.POST.get('notes', '')
+        has_product_selection = (
+            request.POST.get('has_product_selection') in ('1', 'true', 'True')
+            or 'selected_products' in request.POST
+        )
+        selected_product_ids = (
+            request.POST.getlist('selected_products')
+            if has_product_selection
+            else None
+        )
 
         requested_quantities = {}
         warehouse_quantities = {}
@@ -536,6 +546,7 @@ def purchase_order_create_view(request):
                 coverage_months=coverage_months,
                 product_class_ids=product_classes,
                 rotation_level_ids=rotation_levels,
+                selected_product_ids=selected_product_ids,
                 requested_quantities=requested_quantities,
                 warehouse_quantities=warehouse_quantities,
                 product_coverages=product_coverages,
@@ -678,7 +689,8 @@ def export_purchase_order_view(request, pk: int):
         return HttpResponse('No se pudieron generar los datos para exportar.', status=400)
 
     timestamp_str = timezone.localdate().strftime('%Y%m%d_%H%M%S')
-    filename = f'orden_compra_{order.folio.lower()}_{timestamp_str}.xlsx'
+    safe_folio = re.sub(r'[^a-zA-Z0-9._-]', '_', (order.folio or 'orden').lower())
+    filename = f'orden_compra_{safe_folio}_{timestamp_str}.xlsx'
 
     request.activity_log_extra = {
         'content_object': order,
@@ -695,4 +707,5 @@ def export_purchase_order_view(request, pk: int):
     )
     response['Content-Disposition'] = f'attachment; filename="{filename}"'
     response['Content-Length'] = len(excel_data)
+    response['X-Content-Type-Options'] = 'nosniff'
     return response
